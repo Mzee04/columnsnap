@@ -11,53 +11,61 @@ export interface OpenDocument {
   pages: PageInput[];
 }
 
-/** Opens a PDF and reads its pages in order. A file that fails to open leaves the current one in place. */
+/**
+ * Opens a PDF and reads its pages in order. The document on screen is replaced only once the new one
+ * has shown its first page, so a file that fails to open does not disturb one that is still loading.
+ */
 export function usePdfDocument() {
   const [doc, setDoc] = useState<OpenDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  const latest = useRef(0);
-  const current = useRef<PDFDocumentProxy | null>(null);
+  const attempts = useRef(0);
+  const shown = useRef<{ key: number; proxy: PDFDocumentProxy } | null>(null);
 
-  const open = useCallback(async (name: string, getBytes: () => Promise<ArrayBuffer>): Promise<boolean> => {
-    const key = ++latest.current;
-    const stale = () => key !== latest.current;
+  const open = useCallback(async (name: string, getBytes: () => Promise<ArrayBuffer>): Promise<void> => {
+    const key = ++attempts.current;
+    const newest = () => key === attempts.current;
     setOpening(true);
     setError(null);
     let proxy: PDFDocumentProxy | null = null;
     try {
       proxy = await openPdf(new Uint8Array(await getBytes()));
-      const pages: PageInput[] = [];
-      let shown = 0;
-      for (let n = 1; n <= proxy.numPages; n++) {
-        if (stale()) break;
-        const page = await proxy.getPage(n);
-        pages.push(await readPage(page, IMAGE_OPS));
-        if (stale()) break;
-        // Show the first page at once, then update in batches to keep long documents responsive.
-        if (n === 1 || n === proxy.numPages || performance.now() - shown > 400) {
-          if (n === 1) {
-            void current.current?.loadingTask.destroy();
-            current.current = proxy;
-            setOpening(false);
-          }
-          shown = performance.now();
+      const pages: PageInput[] = [await readOrMark(proxy, 1)];
+      // A document chosen later is already on screen.
+      if (shown.current && shown.current.key > key) return void proxy.loadingTask.destroy();
+      void shown.current?.proxy.loadingTask.destroy();
+      shown.current = { key, proxy };
+      if (newest()) setOpening(false);
+      setDoc({ key, name, proxy, pages: [...pages] });
+
+      let updated = performance.now();
+      for (let n = 2; n <= proxy.numPages; n++) {
+        const page = await readOrMark(proxy, n);
+        if (shown.current.key !== key) return;
+        pages.push(page);
+        // Batched, to keep long documents responsive.
+        if (n === proxy.numPages || performance.now() - updated > 400) {
+          updated = performance.now();
           setDoc({ key, name, proxy, pages: [...pages] });
         }
       }
-      if (stale()) {
-        if (current.current !== proxy) void proxy.loadingTask.destroy();
-        return false;
-      }
-      return true;
     } catch (e) {
-      if (proxy && current.current !== proxy) void proxy.loadingTask.destroy();
-      if (stale()) return false;
+      if (proxy && shown.current?.proxy !== proxy) void proxy.loadingTask.destroy();
+      if (!newest()) return;
       setError(explainPdfError(e));
       setOpening(false);
-      return false;
     }
   }, []);
 
   return { doc, error, opening, open, setError };
+}
+
+/** Reads one page. A damaged page is marked as such instead of ending the whole document. */
+async function readOrMark(proxy: PDFDocumentProxy, n: number): Promise<PageInput> {
+  try {
+    return await readPage(await proxy.getPage(n), IMAGE_OPS);
+  } catch (e) {
+    console.warn(`Page ${n} could not be read.`, e);
+    return { pageNumber: n, width: 612, height: 792, items: [], failed: true };
+  }
 }

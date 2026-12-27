@@ -25,7 +25,7 @@ export function BlockInspector({ blocks, edit, selected, onSelect, onInclude, on
   return (
     <div>
       <div className="flex min-h-10 items-center justify-between gap-3 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-600">
-        <span>Untick a block to leave it out. Use the arrows to change the order.</span>
+        <span>Untick a block to leave it out, or use the arrows to move it. Percentages rank what to check first. They are set by rule, not measured accuracy.</span>
         {edit && (
           <button type="button" className="btn h-7" onClick={onReset}>
             <RotateCcw className="size-3" aria-hidden="true" />

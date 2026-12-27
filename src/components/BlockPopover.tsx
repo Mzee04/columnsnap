@@ -28,7 +28,7 @@ export function BlockPopover({ block, layout, included, scale, onInclude, onClos
       <div className="mb-1.5 flex items-center gap-2">
         {block.reason && <TriangleAlert className="size-3.5 shrink-0 text-amber-600" aria-hidden="true" />}
         <span className="font-mono font-medium">{BLOCK_LABEL[block.type]}</span>
-        <span className="font-mono text-zinc-500">{Math.round(block.confidence * 100)}%</span>
+        <span className="font-mono text-zinc-500" title="Set by rule to rank what to check first. Not measured accuracy.">{Math.round(block.confidence * 100)}%</span>
         <button type="button" className="icon-btn -my-1 -mr-1 ml-auto" aria-label="Close" onClick={onClose}>
           <X className="size-3.5" />
         </button>

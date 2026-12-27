@@ -1,22 +1,32 @@
 import type { Block, EngineMode, Gutter, PageInput, PageLayout } from './types';
-import { analyzePage, documentGutter } from './layoutEngine';
+import { analyzePage, documentGutter, headKeys } from './layoutEngine';
 
+const heads = new WeakMap<PageInput, string[]>();
 const cache = new WeakMap<PageInput, Map<string, PageLayout>>();
 
-function cached(page: PageInput, engine: EngineMode, hint: Gutter | null): PageLayout {
-  const key = `${engine}:${hint ? hint.center.toFixed(2) : ''}`;
+function cached(page: PageInput, engine: EngineMode, hint: Gutter | null, repeated: string[]): PageLayout {
+  const key = `${engine}:${hint ? hint.center.toFixed(2) : ''}:${repeated.join('|')}`;
   let byKey = cache.get(page);
   if (!byKey) cache.set(page, (byKey = new Map()));
   let layout = byKey.get(key);
-  if (!layout) byKey.set(key, (layout = analyzePage(page, { engine, gutterHint: hint })));
+  if (!layout) byKey.set(key, (layout = analyzePage(page, { engine, gutterHint: hint, repeated: new Set(repeated) })));
   return layout;
 }
 
 /** Analyses every page, then revisits pages with no gutter of their own using the document's gutter. */
 export function analyzeDocument(pages: PageInput[], engine: EngineMode): PageLayout[] {
-  const first = pages.map((p) => cached(p, 'v2', null));
+  // A header or footer counts as repeated once the same wording appears on two pages.
+  const counts = new Map<string, number>();
+  const keys = pages.map((p) => {
+    let k = heads.get(p);
+    if (!k) heads.set(p, (k = [...new Set(headKeys(p))]));
+    k.forEach((key) => counts.set(key, (counts.get(key) ?? 0) + 1));
+    return k;
+  });
+  const repeated = keys.map((k) => k.filter((key) => counts.get(key)! >= 2));
+  const first = pages.map((p, i) => cached(p, 'v2', null, repeated[i]));
   const hint = documentGutter(first);
-  return pages.map((p, i) => cached(p, engine, first[i].gutter || !hint ? null : hint));
+  return pages.map((p, i) => cached(p, engine, first[i].gutter || !hint ? null : hint, repeated[i]));
 }
 
 /** The reader's changes to one page. */

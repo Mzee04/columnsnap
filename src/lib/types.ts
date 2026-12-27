@@ -20,11 +20,13 @@ export interface PageInput {
   items: TextItem[];
   /** True when the page paints at least one raster image. */
   hasImages?: boolean;
+  /** The page could not be read. Its other fields are placeholders. */
+  failed?: boolean;
 }
 
 export type EngineMode = 'v1' | 'v2';
 export type Side = 'left' | 'right' | 'span';
-export type DetectedLayout = 'two-column' | 'one-column' | 'scanned' | 'empty';
+export type DetectedLayout = 'two-column' | 'one-column' | 'multi-column' | 'scanned' | 'empty';
 
 export type BlockType =
   | 'heading'
@@ -36,6 +38,7 @@ export type BlockType =
   | 'table-suspect'
   | 'figure-caption'
   | 'figure-text'
+  | 'running-head'
   | 'margin-text';
 
 export interface Rect {
@@ -66,6 +69,7 @@ export interface Block {
   /** Cell text by row, for table suspects only. */
   rows?: string[][];
   headingLevel?: number;
+  list?: 'bullet' | 'number';
   confidence: number;
   /** Why the block needs review. Present exactly when the block is flagged. */
   reason?: string;

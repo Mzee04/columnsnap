@@ -12,7 +12,7 @@ export function DiffView({ layout, entries }: { layout: PageLayout; entries: Ent
         <div className={head}>
           <span>Raw copy-paste</span>
           <span className={mixed ? 'text-red-700' : 'text-zinc-600'}>
-            {mixed ? `${mixed} lines mix both columns` : 'No line mixes both columns'}
+            {mixed ? `${mixed} line${mixed === 1 ? ' mixes' : 's mix'} both columns` : 'No line mixes both columns'}
           </span>
         </div>
         <ol className="py-2 font-mono text-[11px] leading-[1.55]">

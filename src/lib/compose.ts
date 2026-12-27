@@ -6,6 +6,7 @@ export interface Entry {
   kind: 'heading' | 'paragraph' | 'table' | 'caption' | 'footnote';
   text: string;
   level?: number;
+  list?: Block['list'];
   rows?: string[][];
   blockIds: string[];
 }
@@ -26,17 +27,18 @@ export function compose(blocks: Block[]): Entry[] {
     const blockIds = [b.id];
     if (b.type === 'table-suspect') entries.push({ kind: 'table', text: b.text, rows: b.rows, blockIds });
     else if (b.type === 'figure-caption') entries.push({ kind: 'caption', text: b.text, blockIds });
-    else if (b.type === 'footnote' || b.type === 'margin-text' || b.type === 'figure-text') entries.push({ kind: 'footnote', text: b.text, blockIds });
+    else if (b.type === 'footnote') entries.push({ kind: 'footnote', text: b.text, blockIds });
+    else if (b.type === 'margin-text' || b.type === 'figure-text' || b.type === 'running-head') entries.push({ kind: 'paragraph', text: b.text, blockIds });
     else if (b.headingLevel) {
       entries.push({ kind: 'heading', level: b.headingLevel, text: b.text, blockIds });
       open = null;
     } else {
-      const continues = open !== null && b.type !== 'spanning' && !endsSentence(open.text) && (/^\p{Ll}/u.test(b.text) || b.mayContinue);
+      const continues = open !== null && !b.list && b.type !== 'spanning' && !endsSentence(open.text) && (/^\p{Ll}/u.test(b.text) || b.mayContinue);
       if (open && continues) {
         open.text = joinWrapped(open.text, b.text).text;
         open.blockIds.push(b.id);
       } else {
-        const entry: Entry = { kind: 'paragraph', text: b.text, blockIds };
+        const entry: Entry = { kind: 'paragraph', text: b.text, list: b.list, blockIds };
         entries.push(entry);
         open = b.type === 'spanning' ? null : entry;
       }
@@ -61,6 +63,8 @@ export function toMarkdown(entries: Entry[], { markers = true }: ComposeOptions 
         const table = [row(head), row(head.map(() => '---')), ...rest.map(row)].join('\n');
         return markers ? `[Table]\n\n${table}` : table;
       }
+      if (e.list === 'bullet') return `- ${escapeInline(e.text.replace(/^\S+\s+/, ''))}`;
+      if (e.list === 'number') return escapeInline(e.text);
       return escapeLine(e.text);
     })
     .join('\n\n');

@@ -109,3 +109,28 @@ export function detectGutter(runs: Run[], bins: number[], pageWidth: number, bod
   }
   return null;
 }
+
+/**
+ * True when at least three strips of the page each hold a column of text. Works from the empty
+ * strips alone, so the columns do not need to share baselines.
+ */
+export function hasManyColumns(runs: Run[], bins: number[], pageWidth: number, body: number): boolean {
+  const w = pageWidth / BINS;
+  const level = median(bins.filter((v) => v > 0.5));
+  const text = runs.filter((r) => r.size >= 0.75 * body && r.size <= 1.25 * body);
+  const columns: Line[][] = [];
+  let from = -1;
+  for (let b = 0; b <= BINS; b++) {
+    const filled = b < BINS && bins[b] > 0.25 * level;
+    if (filled && from < 0) from = b;
+    if (filled || from < 0) continue;
+    const [x0, x1] = [(from - 1) * w, (b + 1) * w];
+    from = -1;
+    const lines = groupLines(text.filter((r) => r.x0 >= x0 && r.x1 <= x1));
+    const width = x1 - x0 - 2 * w;
+    if (width >= 8 * body && lines.length >= 6 && median(lines.map((l) => l.x1 - l.x0)) >= 0.5 * width) columns.push(lines);
+  }
+  const top = Math.max(...columns.map((c) => c[0].baseline));
+  const bottom = Math.min(...columns.map((c) => c[c.length - 1].baseline));
+  return columns.length >= 3 && bottom - top > 4 * body;
+}

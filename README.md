@@ -1,5 +1,9 @@
 # ColumnSnap
 
+**[Open the app](https://columnsnap.vercel.app/)**
+
+![ColumnSnap showing the stored order in red and the recovered order in green](docs/screenshot.jpg)
+
 Copy text from a two-column PDF and you often get this:
 
 > Portable documents describe how a page looks, not how it Body text is projected onto one hundred bins across the reads. A viewer receives a list of positioned text runs and page width.
@@ -12,9 +16,9 @@ Open the app and a sample paper is already loaded. Red shows the order stored in
 
 A PDF stores positioned pieces of text in drawing order, and nothing requires that order to match reading order. If the program that made the file wrote across both columns line by line, a copy does the same.
 
-## From v1 to v2
+## Why not just cut the page in half
 
-**v1 cut the page at 50%.** It works on a symmetric page with nothing crossing the middle. It fails on everything else: titles and abstracts are sliced in two, wide tables lose half their columns, and on a 38/62 layout every line of the wide column is cut.
+**v1 is that simple baseline: it cuts the page at 50%.** It works on a symmetric page with nothing crossing the middle. It fails on everything else: titles and abstracts are sliced in two, wide tables lose half their columns, and on a 38/62 layout every line of the wide column is cut.
 
 **v2 looks for the gutter.**
 
@@ -39,14 +43,15 @@ These blocks are flagged in amber with the rule that caught them. Click one to r
 | Spanning block | Crosses the gutter on a two-column page |
 | Mostly numbers | At least 40% numbers: cells of a table that could not be aligned |
 | Figure text | Labels and axis ticks above a `Figure` caption. Left out unless you include it |
-| Page number, rotated margin text | Left out unless you include it |
+| Page number, running header or footer, rotated margin text | Left out unless you include it |
 
 Confidence scores are fixed per rule, except that column text scores lower when the gutter is less clear. They rank what to check first and are not measured accuracy.
 
 ## Limits
 
 - **No OCR.** A scanned page has no text to reorder. ColumnSnap says so and returns nothing.
-- **Two columns at most.** Pages that look like three or more columns, or one large table, get a warning.
+- **Two columns at most.** On a page with three or more columns, or where the columns cannot be told apart, ColumnSnap keeps the order stored in the file and shows a warning.
+- **Left-to-right text only.** Right-to-left pages get a warning and come out in the wrong order.
 - **Tables are a best effort.** Nested, merged or multi-line cells need checking. Dense full-width tables can come out in pieces, and their rows can be out of order.
 - **Equations** come out as plain characters.
 - **Many PDFs already store their columns in order**, TeX output in particular. For those, *Gutter Jumps Fixed* is zero or close to it, and the gain is joined paragraphs and repaired hyphens.
@@ -55,14 +60,20 @@ Confidence scores are fixed per rule, except that column text scores lower when 
 
 ## Tested on
 
-Two real papers, checked block by block against the expected reading order: [ResNet](https://arxiv.org/abs/1512.03385) (12 pages, CVPR style) and [SegNet](https://arxiv.org/abs/1511.00561) (14 pages, IEEE style). The gutter is found on all 26 pages, and the body text and references come out in order. The weak spot is wide result tables: ResNet Table 1 and SegNet Table 2 come out in pieces. Neither paper is bundled here.
+Two real papers, checked block by block against the expected reading order: [ResNet](https://arxiv.org/abs/1512.03385) (12 pages, CVPR style) and [SegNet](https://arxiv.org/abs/1511.00561) (14 pages, IEEE style). The gutter is found on all 26 pages, the body text comes out in order, and so do the numbered references: 50 of 50 and 70 of 70. The weak spot is wide result tables: ResNet Table 1 and SegNet Table 2 come out in pieces. Neither paper is bundled here, but you can repeat the check with your own copies:
+
+```bash
+npm run check-pdf -- resnet.pdf segnet.pdf
+```
+
+It prints the layout found on each page and whether the numbered references come out in sequence. Add `--markdown` to see the text.
 
 ## Run it
 
 Needs Node 22.13 or later.
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -71,6 +82,7 @@ npm run dev
 | `npm test` | Engine tests, plus end-to-end checks on the bundled PDFs |
 | `npm run build` | Type-check and build to `dist/` |
 | `npm run preview` | Serve the build with the production security headers |
+| `npm run check-pdf -- file.pdf` | Run the engine on any PDF from the command line |
 | `npm run generate-samples` | Rebuild the PDFs in `public/samples/` |
 
 ## Privacy
@@ -83,6 +95,7 @@ npm run dev
 | --- | --- |
 | `src/lib/gutter.ts` | Histogram, valley search, gutter confirmation |
 | `src/lib/layoutEngine.ts` | Regions, bands, paragraphs, flags, metrics, v1 |
+| `src/lib/fileOrder.ts` | Fallback to the stored order when columns are unclear |
 | `src/lib/geometry.ts` | Grouping text runs into lines |
 | `src/lib/text.ts` | Hyphen and ligature repair |
 | `src/lib/compose.ts` | Blocks to Markdown or plain text |

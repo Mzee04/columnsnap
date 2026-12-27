@@ -10,12 +10,14 @@ export const BLOCK_LABEL: Record<BlockType, string> = {
   'table-suspect': 'table-suspect',
   'figure-caption': 'figure-caption',
   'figure-text': 'figure-text',
+  'running-head': 'running-head',
   'margin-text': 'margin-text',
 };
 
 export const LAYOUT_LABEL: Record<DetectedLayout, string> = {
   'two-column': '2-Column',
   'one-column': '1-Column',
+  'multi-column': '3+ / Unclear',
   scanned: 'Scanned',
   empty: 'Blank page',
 };

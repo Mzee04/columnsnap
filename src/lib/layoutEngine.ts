@@ -7,7 +7,8 @@
  */
 import type { Block, BlockType, EngineMode, Gutter, PageInput, PageLayout, RawLine, RawSegment, Side } from './types';
 import { attachDropCaps, bodySize, groupLines, makeLine, median, percentile, toRuns, unionRect, type Line, type Run } from './geometry';
-import { buildHistogram, detectGutter } from './gutter';
+import { fileOrder, writesColumns } from './fileOrder';
+import { buildHistogram, detectGutter, hasManyColumns } from './gutter';
 import { buildVocabulary, joinWrapped, normalizeText } from './text';
 
 export const MIN_GLYPHS = 15;
@@ -15,6 +16,8 @@ export const MIN_GLYPHS = 15;
 export interface AnalyzeOptions {
   engine?: EngineMode;
   gutterHint?: Gutter | null;
+  /** Keys (see `headKey`) of headers and footers that repeat across the document. */
+  repeated?: ReadonlySet<string>;
 }
 
 const CAPTION = /^(?:figure|fig\.?|table)\s*\d+(?:\.\d+)*(?!\s+[a-z])/i;
@@ -24,8 +27,12 @@ const BARE_LABEL = /^(?:figure|fig\.?|table)\s*\d+$/i;
 const PAGE_NUMBER = /^(?:page\s+)?[-\u2013\s]*(?:\d{1,4}|[ivxl]{1,6})[-\u2013\s]*(?:(?:of|\/)\s*\d{1,4})?$/i;
 const NUMBERED = /^(?:\d{1,2}(?:\.\d{1,2})*\.?|[IVX]{1,5}\.|[A-Z]\.)\s+\p{Lu}/u;
 const NAMED_HEADING = /^(?:abstract|introduction|related work|background|methods?|results|discussion|conclusions?|acknowledg(?:e)?ments?|references|bibliography|appendix)$/i;
-const LIST_START = /^(?:[\u2022\u25AA\u25CF\u2013\u2014]\s|\(?[a-z\d]{1,2}\)\s)/;
-const REFERENCE_START = /^\[\d{1,3}\]/;
+const BULLET = /^[\u2022\u25AA\u25CF\u25E6\u2023\u00B7]\s/;
+const DASH_BULLET = /^[-\u2013\u2014*]\s/;
+const LETTERED = /^\(?[a-z\d]{1,2}\)\s/;
+const ITEM_NUMBER = /^\(?(\d{1,2})[.)]\s/;
+// Not "[5] and COCO ...", a sentence that wraps just before a citation.
+const REFERENCE_START = /^\[\d{1,3}\](?!\s*(?:\p{Ll}|[,.;:)]))/u;
 const NOTE_START = /^(?:[*\u2020\u2021\u00A7\u00B6]|\d{1,2}\s?\p{Lu})/u;
 
 // ---------------------------------------------------------------- tables
@@ -178,6 +185,24 @@ function splitRegions(runs: Run[], gutter: Gutter, body: number): Regions {
   };
 }
 
+/** Identifies a header or footer by its place and wording, with the page number masked. */
+export function headKey(l: Line, pageHeight: number): string | null {
+  const zone = l.baseline < 0.1 * pageHeight ? 'top' : l.baseline > 0.92 * pageHeight ? 'foot' : null;
+  const text = l.text.replace(/\d+/g, '#');
+  return zone && text.replace(/[^\p{L}]/gu, '').length >= 3 ? `${zone}:${text}` : null;
+}
+
+export const headKeys = (page: PageInput): string[] => groupLines(toRuns(page.items)).flatMap((l) => headKey(l, page.height) ?? []);
+
+/** A header that does not repeat: one small or all-capitals line, alone above the text of a later page. */
+function isLoneHeader(rows: Line[], page: PageInput, body: number): boolean {
+  const [first, second] = rows;
+  if (page.pageNumber === 1 || !second || first.baseline > 0.08 * page.height || second.baseline - first.baseline < 1.8 * body) return false;
+  if (NUMBERED.test(first.text) || isCaption(first.text) || /[.,;:]$/.test(first.text) || first.segments.length > 3) return false;
+  const letters = first.text.replace(/[^\p{L}]/gu, '');
+  return letters.length >= 3 && (first.size < 0.92 * body || (!first.bold && letters === letters.toUpperCase() && letters !== letters.toLowerCase()));
+}
+
 /** Pulls small type at the foot of the page out of the column flow. */
 function takeFootnotes(lines: Line[], pageHeight: number, body: number): { flow: Line[]; notes: Line[] } {
   let k = lines.length;
@@ -213,11 +238,29 @@ interface Draft {
   kind: 'text' | 'heading' | 'table' | 'caption' | 'note' | 'page-number';
   lines: Line[];
   indented: boolean;
+  list?: Block['list'];
+}
+
+/** Lines that number a list. A lone "3." could be a section title or the end of "in Section 3." */
+function numberedItems(lines: Line[], colWidth: number, body: number): Set<Line> {
+  const found = new Set<Line>();
+  const number = (l: Line) => (l.bold || Math.abs(l.size - body) > 0.12 * body ? NaN : Number(l.text.match(ITEM_NUMBER)?.[1]));
+  lines.forEach((a, i) => {
+    for (let j = i + 1; j < lines.length && j <= i + 6; j++) {
+      const b = lines[j];
+      if (number(b) !== number(a) + 1 || Math.abs(a.x0 - b.x0) > 2) continue;
+      // Lines in between must belong to the item: indented under it, or wrapped from a full line.
+      const between = lines.slice(i + 1, j);
+      if (between.every((l) => l.x0 > a.x0 + 0.5 * a.size) || a.x1 - a.x0 >= 0.7 * colWidth) found.add(a).add(b);
+      break;
+    }
+  });
+  return found;
 }
 
 function looksLikeHeading(l: Line, prev: Line | undefined, colWidth: number, pitch: number, body: number): boolean {
   const letters = l.text.replace(/[^\p{L}]/gu, '').length;
-  if (letters < 3 || l.text.length > 160 || isCaption(l.text)) return false;
+  if (letters < 3 || /\d\.\d+%?$/.test(l.text) || l.text.length > 160 || isCaption(l.text)) return false;
   if (l.size >= 1.12 * body) return true;
   if (l.size < 0.88 * body || l.segments.length > 2) return false;
   const short = l.x1 - l.x0 < 0.85 * colWidth;
@@ -244,6 +287,8 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
   const steps = ref.slice(1).map((l, i) => l.baseline - ref[i].baseline).filter((d) => d > 0.8 * body && d < 2.2 * body);
   const pitch = steps.length > 0 ? percentile(steps, 0.4) : 1.25 * body;
 
+  const items = numberedItems(lines, right - left, ctx.proseSize);
+  const listKind = (l: Line): Block['list'] => (BULLET.test(l.text) || DASH_BULLET.test(l.text) ? 'bullet' : items.has(l) ? 'number' : undefined);
   const follows = (a: Line, b: Line) => Math.abs(a.size - b.size) < 0.3 && b.baseline - a.baseline < 1.4 * a.size;
   const runsOn = (i: number) => {
     let from = i;
@@ -258,7 +303,7 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
     const next = lines[i + 1];
     const cur = drafts[drafts.length - 1];
     const indented = l.x0 > left + 0.7 * l.size && l.x0 < left + 5 * l.size;
-    const start = (kind: Draft['kind']) => drafts.push({ kind, lines: [l], indented });
+    const start = (kind: Draft['kind']) => drafts.push({ kind, lines: [l], indented, list: kind === 'text' ? listKind(l) : undefined });
 
     if (inTable.has(l)) {
       if (cur?.kind === 'table' && inTable.get(prev) === inTable.get(l) && l.baseline - prev.baseline < 3.5 * l.size) cur.lines.push(l);
@@ -273,7 +318,7 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
     const near = sameSize && gap <= 1.35 * Math.max(pitch * (l.size / body), 1.15 * l.size);
 
     // Body text beside a page of small print is larger than average, but it runs on for lines.
-    if ((l.bold || !runsOn(i)) && looksLikeHeading(l, prev, right - left, pitch, ctx.proseSize)) {
+    if (!items.has(l) && (l.bold || !runsOn(i)) && looksLikeHeading(l, prev, right - left, pitch, ctx.proseSize)) {
       const wraps = cur?.kind === 'heading' && near && l.bold === prev.bold && !NUMBERED.test(l.text) && !NAMED_HEADING.test(l.text);
       if (wraps) cur.lines.push(l);
       else start('heading');
@@ -288,8 +333,10 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
     const centred = Math.abs((l.x0 + l.x1) / 2 - (prev.x0 + prev.x1) / 2) < 0.6 * l.size && l.x0 > left + l.size && prev.x0 > left + l.size;
     const hanging = next !== undefined && next.x0 > l.x0 + 0.5 * l.size;
     const prevIndented = prev.x0 > left + 0.7 * prev.size;
-    const firstLineIndent = indented && !centred && !prevIndented && !(REFERENCE_START.test(cur.lines[0].text) || LIST_START.test(cur.lines[0].text));
-    const listItem = LIST_START.test(l.text) || (REFERENCE_START.test(l.text) && (hanging || /[.\d)]$/.test(prev.text)));
+    const firstLineIndent = indented && !centred && !prevIndented && !(cur.list || REFERENCE_START.test(cur.lines[0].text) || LETTERED.test(cur.lines[0].text));
+    // A dash can also be punctuation that happened to wrap.
+    const dash = DASH_BULLET.test(l.text) && (cur.list === 'bullet' || hanging || /[.:;]$/.test(prev.text));
+    const listItem = BULLET.test(l.text) || dash || items.has(l) || LETTERED.test(l.text) || (REFERENCE_START.test(l.text) && (hanging || /[.\d)]$/.test(prev.text)));
     const shortEnd = prev.x1 < right - 0.2 * (right - left) && /[.!?:]["\u201D)]?$/.test(prev.text) && !centred;
     if (firstLineIndent || listItem || shortEnd || gap > 1.3 * pitch * Math.max(1, l.size / body)) start('text');
     else cur.lines.push(l);
@@ -329,7 +376,8 @@ function toBlock(d: Draft, side: Side, first: boolean, ctx: Context): Block {
     confidence: gutter ? Math.max(0.6, 0.98 - 0.5 * gutter.valleyRatio) : 0.95,
     includedByDefault: true,
     dehyphenated,
-    mayContinue: first && !d.indented,
+    mayContinue: first && !d.indented && !d.list,
+    list: d.list,
   };
   const set = (type: BlockType, confidence: number, reason?: string) => Object.assign(block, { type, confidence, reason });
 
@@ -499,6 +547,7 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     slicedLines: 0,
     notes: [],
   };
+  if (page.failed) return { ...result, layout: 'empty', notes: ['This page could not be read. The rest of the document is not affected.'] };
   if (glyphCount < MIN_GLYPHS) {
     // Nothing worth reordering. A page with no picture either is simply blank.
     const raw = describeRaw(page, () => 'span');
@@ -507,9 +556,19 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
 
   const initial = toRuns(page.items);
   const body = bodySize(initial);
-  const runs = attachDropCaps(initial, body);
+  const all = attachDropCaps(initial, body);
+  const heads =
+    engine === 'v2'
+      ? groupLines(all).filter((l, i, ls) => options.repeated?.has(headKey(l, page.height) ?? '') || (i === 0 && isLoneHeader(ls, page, body)))
+      : [];
+  const headRuns = new Set(heads.flatMap((l) => l.runs));
+  const runs = all.filter((r) => !headRuns.has(r));
   const histogram = buildHistogram(runs, page.width, body);
-  const gutter = detectGutter(runs, histogram, page.width, body, options.gutterHint);
+  const many = hasManyColumns(runs, histogram, page.width, body);
+  const gutter = many ? null : detectGutter(runs, histogram, page.width, body, options.gutterHint);
+  // Without a gutter, the text is one column unless the page or the file itself says otherwise.
+  const stored = gutter ? [] : fileOrder(runs);
+  const unsure = !gutter && (many || writesColumns(stored, body));
   const regions = gutter ? splitRegions(runs, gutter, body) : null;
 
   const sides = new Map<number, Side>();
@@ -595,6 +654,15 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     emit(notesOf(s.notes), 'span');
     emit(notesOf(folio), 'span');
     blocks = foldFigureText(blocks, sizes, body);
+  } else if (unsure) {
+    ctx.vocabulary = buildVocabulary(rows.map((l) => l.text));
+    const isNumber = (l: Line) => isFolio(l);
+    for (const chunk of stored) emit(segment(chunk.filter((l) => !isNumber(l)), ctx), 'span');
+    emit(notesOf(stored.flat().filter(isNumber)), 'span');
+    blocks.forEach((b) => (b.confidence = Math.min(b.confidence, 0.6)));
+    result.notes.push(
+      `${many ? 'This page has three or more columns, and ColumnSnap handles two.' : 'The columns on this page could not be told apart.'} The order stored in the file was kept, so check it by eye.`,
+    );
   } else {
     ctx.vocabulary = buildVocabulary(rows.map((l) => l.text));
     const { flow, notes } = takeFootnotes(rows, page.height, body);
@@ -607,13 +675,19 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     }
   }
 
+  for (const l of heads) {
+    const block = toBlock({ kind: 'text', lines: [l], indented: false }, 'span', false, ctx);
+    const foot = l.baseline > page.height / 2;
+    blocks.push({ ...block, type: 'running-head', confidence: 0.6, includedByDefault: false, reason: `Running ${foot ? 'footer' : 'header'}: it would interrupt text that continues across pages. Left out unless you include it.` });
+  }
   const rotated = page.items.filter((it) => it.rotated && it.str.trim());
   if (engine === 'v2') {
     // One block per vertical line of text, so a margin stamp and an axis label stay apart.
     const stamps: (typeof rotated)[] = [];
     for (const it of rotated) {
       const last = stamps.at(-1)?.at(-1);
-      if (last && Math.abs(last.x - it.x) < it.height && Math.abs(last.y - it.y) < last.width + 2 * it.height) stamps.at(-1)!.push(it);
+      // Neighbouring lines of similar size, such as rotated table headers, belong together.
+      if (last && Math.abs(last.height - it.height) < 0.2 * it.height && Math.abs(last.x - it.x) < 8 * it.height && Math.abs(last.y - it.y) < last.width + 2 * it.height) stamps.at(-1)!.push(it);
       else stamps.push([it]);
     }
     for (const stamp of stamps) {
@@ -632,12 +706,14 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
   if (unreadable > 0.1 * glyphCount) {
     result.notes.push(`${Math.round((unreadable / glyphCount) * 100)}% of the characters on this page have no Unicode mapping. Reordering cannot repair them.`);
   }
+  const rtl = page.items.reduce((n, it) => n + (it.str.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu)?.length ?? 0), 0);
+  if (rtl > 0.3 * glyphCount) result.notes.push('This page is mostly right-to-left text. ColumnSnap reads columns and lines from left to right, so the order will be wrong.');
   const rawGutterJumps = countJumps(raw.rawSegments.map((q) => q.side));
   const cleanJumps = countJumps(blocks.filter((b) => b.type !== 'margin-text').map((b) => b.side));
   return {
     ...result,
     ...raw,
-    layout: gutter ? 'two-column' : 'one-column',
+    layout: gutter ? 'two-column' : unsure ? 'multi-column' : 'one-column',
     gutter,
     histogram,
     blocks,

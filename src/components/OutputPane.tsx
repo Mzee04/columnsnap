@@ -1,5 +1,5 @@
 import { Check, Copy, Download, TriangleAlert } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { Block, EngineMode, PageLayout } from '../lib/types';
 import type { PageEdit } from '../lib/document';
 import { toMarkdown, toPlainText, type Entry } from '../lib/compose';
@@ -54,7 +54,7 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function Stat({ label, value, note, tone = '' }: { label: string; value: ReactNode; note?: string; tone?: string }) {
+function Stat({ label, value, note, tone = '' }: { label: string; value: ReactNode; note?: ReactNode; tone?: string }) {
   return (
     <div className="min-w-0 px-3 py-2">
       <dt className="text-[11px] leading-4 text-zinc-600">{label}</dt>
@@ -84,7 +84,9 @@ export function OutputPane(p: Props) {
   const loading = layouts.length < pageCount;
   const empty = entries.length === 0;
   const unreadable = layout.layout === 'scanned' || layout.layout === 'empty';
-  const flagged = layout.blocks.filter((b) => b.reason).length;
+  const flags = p.blocks.filter((b) => b.reason);
+  const flagged = flags.length;
+  const nextFlag = () => p.onSelect(flags[(flags.findIndex((b) => b.id === p.selected) + 1) % flagged].id);
   const skipped = scope === 'all' ? layouts.filter((l) => l.layout === 'scanned').map((l) => l.pageNumber) : [];
 
   const copy = async (kind: 'md' | 'txt') => {
@@ -107,6 +109,14 @@ export function OutputPane(p: Props) {
     ['diff', 'Raw vs Clean Diff'],
     ['blocks', 'Block Inspector'],
   ];
+
+  const onTabKey = (e: KeyboardEvent) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    const next = tabs[(tabs.findIndex(([id]) => id === tab) + step + tabs.length) % tabs.length][0];
+    p.onTab(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  };
 
   return (
     <section className="flex min-h-0 min-w-0 flex-col bg-white" aria-label="Output">
@@ -154,7 +164,16 @@ export function OutputPane(p: Props) {
           />
         )}
         <Stat label="De-hyphenated Words" value={layout.dehyphenatedCount} />
-        <Stat label="Flagged Blocks" value={flagged} tone={flagged ? 'text-amber-700' : ''} />
+        <Stat label="Flagged Blocks" value={flagged}
+          tone={flagged ? 'text-amber-700' : ''}
+          note={
+            flagged > 0 && (
+              <button type="button" className="underline underline-offset-2 hover:text-zinc-950" onClick={nextFlag}>
+                Show next
+              </button>
+            )
+          }
+        />
         <Stat label="Detected Layout" value={LAYOUT_LABEL[layout.layout]} tone={layout.layout === 'scanned' ? 'text-amber-700' : ''} />
       </dl>
 
@@ -167,6 +186,8 @@ export function OutputPane(p: Props) {
             id={`tab-${id}`}
             aria-selected={tab === id}
             aria-controls="output-panel"
+            tabIndex={tab === id ? 0 : -1}
+            onKeyDown={onTabKey}
             onClick={() => p.onTab(id)}
             className={`-mb-px border-b-2 px-2.5 py-1.5 whitespace-nowrap ${tab === id ? 'border-zinc-900 font-medium' : 'border-transparent text-zinc-600 hover:text-zinc-950'}`}
           >
@@ -193,7 +214,7 @@ export function OutputPane(p: Props) {
 
       <div id="output-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 overflow-auto">
         {layout.layout === 'empty' && scope === 'page' ? (
-          <p className="p-4 text-zinc-600">Page {layout.pageNumber} is blank.</p>
+          <p className="p-4 text-zinc-600">{layout.notes.length > 0 ? 'There is no text to show.' : `Page ${layout.pageNumber} is blank.`}</p>
         ) : tab === 'clean' ? (
           empty ? (
             <p className="p-4 text-zinc-600">{unreadable ? 'There is no text to copy from this page.' : 'Every block on this page is excluded.'}</p>
