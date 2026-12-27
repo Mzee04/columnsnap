@@ -38,6 +38,18 @@ function useDevicePixelRatio(): number {
   return dpr;
 }
 
+/** Says what the colours mean, showing only the ones on screen. */
+function Legend({ overlay }: { overlay: OverlayMode }) {
+  const line = (color: string, dashed = false) => <span className={`inline-block w-5 border-t-2 ${dashed ? 'border-dashed' : ''} ${color}`} aria-hidden="true" />;
+  return (
+    <p className="flex flex-wrap gap-x-4 gap-y-0.5 border-b border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-700">
+      {overlay !== 'green' && <span className="flex items-center gap-1.5">{line('border-red-500', true)} Order stored in the file</span>}
+      {overlay !== 'red' && <span className="flex items-center gap-1.5">{line('border-emerald-500')} Recovered reading order</span>}
+      {overlay !== 'red' && <span className="flex items-center gap-1.5"><span className="inline-block size-3 rounded-xs border border-amber-500 bg-amber-100" aria-hidden="true" /> Worth checking, click for the reason</span>}
+    </p>
+  );
+}
+
 export function PdfPane(props: Props) {
   const { proxy, pageNumber, layout, blocks, edit, overlay, engine, selected, onOverlay, onEngine, onSelect, onInclude } = props;
   const scroller = useRef<HTMLDivElement>(null);
@@ -139,6 +151,7 @@ export function PdfPane(props: Props) {
         />
       </div>
 
+      {overlay !== 'off' && <Legend overlay={overlay} />}
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} className="min-h-0 flex-1 overflow-auto bg-zinc-200 [scrollbar-gutter:stable]">
         {layout && (

@@ -1,5 +1,5 @@
 import type { Rect, TextItem } from './types';
-import { normalizeText } from './text';
+import { RTL, normalizeText } from './text';
 
 /** A run prepared for layout: whitespace-only runs are gone and trailing spaces no longer add width. */
 export interface Run {
@@ -14,6 +14,8 @@ export interface Run {
   spaceBefore: boolean;
   /** Drop caps attach to the next run without a space. */
   glueNext?: boolean;
+  /** Measured from the right edge of a right-to-left page. */
+  mirrored?: boolean;
 }
 
 export interface Segment {
@@ -34,6 +36,8 @@ export interface Line extends Rect {
 
 const WORD_GAP = 0.15;
 const CELL_GAP = 1.5;
+/** On a right-to-left line an opening bracket is drawn, and stored, as the closing one. */
+const MIRRORED: Record<string, string> = { '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{', '<': '>', '>': '<' };
 
 export const median = (values: number[]): number => percentile(values, 0.5);
 
@@ -106,6 +110,7 @@ export function makeLine(runsIn: Run[]): Line {
   const main = runs.filter((r) => r.size >= 0.8 * size);
   const segments: Segment[] = [];
   let text = '';
+  if (runs[0].mirrored) return mirroredLine(runs, size, main);
   runs.forEach((r, i) => {
     const prev = runs[i - 1];
     const gap = prev ? r.x0 - prev.x1 : 0;
@@ -120,6 +125,47 @@ export function makeLine(runsIn: Run[]): Line {
     seg.x1 = Math.max(seg.x1, r.x1);
     text += (spaced ? ' ' : '') + r.text;
   });
+  return finish(runs, size, main, segments, text);
+}
+
+/**
+ * A line of a right-to-left page. Runs already ascend in reading direction, except that a phrase in
+ * Latin letters or digits inside it still reads left to right.
+ */
+function mirroredLine(runs: Run[], size: number, main: Run[]): Line {
+  const segments: Segment[] = [];
+  let group: Run[] = [];
+  const close = () => {
+    const order: Run[] = [];
+    let latin: Run[] = [];
+    for (const r of [...group, null]) {
+      if (r && r.text.search(RTL) < 0 && /[\p{L}\p{N}]/u.test(r.text)) latin.unshift(r);
+      else {
+        order.push(...latin, ...(r ? [r] : []));
+        latin = [];
+      }
+    }
+    const text = order.reduce((t, r, i) => {
+      const prev = order[i - 1];
+      const own = /[\p{L}\p{N}]/u.test(r.text) ? r.text : r.text.replace(/[()[\]{}<>]/g, (c) => MIRRORED[c]);
+      if (!prev) return own;
+      const gap = Math.max(r.x0 - prev.x1, prev.x0 - r.x1);
+      return `${t}${gap > WORD_GAP * size ? ' ' : ''}${own}`;
+    }, '');
+    segments.push({ x0: group[0].x0, x1: Math.max(...group.map((r) => r.x1)), text });
+  };
+  runs.forEach((r, i) => {
+    if (i > 0 && r.x0 - runs[i - 1].x1 > CELL_GAP * size) {
+      close();
+      group = [];
+    }
+    group.push(r);
+  });
+  close();
+  return finish(runs, size, main, segments, segments.map((s) => s.text).join(' '));
+}
+
+function finish(runs: Run[], size: number, main: Run[], segments: Segment[], text: string): Line {
   const baseline = median(main.map((r) => r.y));
   const letters = runs.reduce((n, r) => n + r.text.length, 0);
   const boldLetters = runs.reduce((n, r) => n + (r.bold ? r.text.length : 0), 0);

@@ -37,7 +37,8 @@ These blocks are flagged in amber with the rule that caught them. Click one to r
 
 | Flag | Rule |
 | --- | --- |
-| Table | Two or more consecutive lines with several aligned gaps |
+| Table | Two or more consecutive lines with several aligned gaps, or rows next to a `Table` caption |
+| Equation | A line with a mathematical sign and hardly any words, set in or numbered |
 | Footnote | Smaller than body text, in the bottom 15% of the page |
 | Caption | Starts with `Figure`, `Fig.` or `Table` and a number |
 | Spanning block | Crosses the gutter on a two-column page |
@@ -45,22 +46,25 @@ These blocks are flagged in amber with the rule that caught them. Click one to r
 | Figure text | Labels and axis ticks above a `Figure` caption. Left out unless you include it |
 | Page number, running header or footer, rotated margin text | Left out unless you include it |
 
+The **Block Inspector** lets you reorder blocks, correct their text and fix table cells, with undo and redo. You can open several PDFs at once and export them together as a `.zip` of Markdown files.
+
 Confidence scores are fixed per rule, except that column text scores lower when the gutter is less clear. They rank what to check first and are not measured accuracy.
 
 ## Limits
 
 - **No OCR.** A scanned page has no text to reorder. ColumnSnap says so and returns nothing.
-- **Two columns at most.** On a page with three or more columns, or where the columns cannot be told apart, ColumnSnap keeps the order stored in the file and shows a warning.
-- **Left-to-right text only.** Right-to-left pages get a warning and come out in the wrong order.
-- **Tables are a best effort.** Nested, merged or multi-line cells need checking. Dense full-width tables can come out in pieces, and their rows can be out of order.
-- **Equations** come out as plain characters.
+- **Three or more columns** are read one after another, with a warning to check the order. A heading over only some of the columns is treated as full width.
+- **Unclear columns.** Where the columns cannot be told apart, ColumnSnap keeps the order stored in the file and shows a warning.
+- **Right-to-left pages** (Hebrew, Arabic) are read from the right column. This was checked on PDFs printed from Chrome, not on a wide range of documents.
+- **Tables are a best effort.** Each printed line becomes a row, so a cell that wraps takes several rows until you merge them. Very tight columns can share a cell.
+- **Equations** are flagged but come out as plain characters, without fractions or superscripts. The parts of a fraction can be out of order.
 - **Many PDFs already store their columns in order**, TeX output in particular. For those, *Gutter Jumps Fixed* is zero or close to it, and the gain is joined paragraphs and repaired hyphens.
-- **Hyphens are judged by rule.** The rest of the page is checked first, then a short list of common compounds. An unusual compound broken at its hyphen can lose it.
+- **Hyphens are judged by rule.** The rest of the document is checked first, then a short list of common compounds. An unusual compound broken at its hyphen can lose it.
 - The raw text is PDF.js text in file order. Some PDF viewers apply their own ordering, so what they copy can differ.
 
 ## Tested on
 
-Two real papers, checked block by block against the expected reading order: [ResNet](https://arxiv.org/abs/1512.03385) (12 pages, CVPR style) and [SegNet](https://arxiv.org/abs/1511.00561) (14 pages, IEEE style). The gutter is found on all 26 pages, the body text comes out in order, and so do the numbered references: 50 of 50 and 70 of 70. The weak spot is wide result tables: ResNet Table 1 and SegNet Table 2 come out in pieces. Neither paper is bundled here, but you can repeat the check with your own copies:
+Two real papers, checked block by block against the expected reading order: [ResNet](https://arxiv.org/abs/1512.03385) (12 pages, CVPR style) and [SegNet](https://arxiv.org/abs/1511.00561) (14 pages, IEEE style). The gutter is found on all 26 pages, the body text comes out in order, and so do the numbered references: 50 of 50 and 70 of 70. Wide tables such as ResNet Table 1 and SegNet Table 2 come out as one table, with some cells to check. Neither paper is bundled here, but you can repeat the check with your own copies:
 
 ```bash
 npm run check-pdf -- resnet.pdf segnet.pdf
@@ -95,10 +99,12 @@ npm run dev
 | --- | --- |
 | `src/lib/gutter.ts` | Histogram, valley search, gutter confirmation |
 | `src/lib/layoutEngine.ts` | Regions, bands, paragraphs, flags, metrics, v1 |
+| `src/lib/tables.ts` | Finding tables and reading them into a grid |
 | `src/lib/fileOrder.ts` | Fallback to the stored order when columns are unclear |
 | `src/lib/geometry.ts` | Grouping text runs into lines |
 | `src/lib/text.ts` | Hyphen and ligature repair |
 | `src/lib/compose.ts` | Blocks to Markdown or plain text |
+| `src/lib/document.ts` | Whole-document analysis and the reader's corrections |
 | `src/lib/pdfAdapter.ts` | PDF.js page to plain data |
 
 The sample documents are synthetic and say so on the page. Built with React, Vite, Tailwind CSS, PDF.js and pdf-lib.

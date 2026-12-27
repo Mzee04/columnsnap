@@ -17,7 +17,7 @@ export function DiffView({ layout, entries }: { layout: PageLayout; entries: Ent
         </div>
         <ol className="py-2 font-mono text-[11px] leading-[1.55]">
           {layout.rawLines.map((l, i) => (
-            <li key={i} className={`border-l-2 px-3 py-px break-words whitespace-pre-wrap ${l.crossesGutter ? 'border-red-500 bg-red-50' : 'border-transparent'}`}>
+            <li key={i} dir="auto" className={`border-l-2 px-3 py-px break-words whitespace-pre-wrap ${l.crossesGutter ? 'border-red-500 bg-red-50' : 'border-transparent'}`}>
               {l.crossesGutter
                 ? l.parts.map((p, j) => (
                     <span key={j} className={p.side === 'right' ? 'bg-red-200/80 text-red-950' : undefined}>
@@ -35,7 +35,7 @@ export function DiffView({ layout, entries }: { layout: PageLayout; entries: Ent
         </div>
         <div className="space-y-2.5 py-2 font-mono text-[11px] leading-[1.55]">
           {entries.map((e, i) => (
-            <p key={i} className={`border-l-2 px-3 break-words whitespace-pre-wrap ${layout.engine === 'v2' ? 'border-emerald-500' : 'border-zinc-300'} ${e.kind === 'heading' ? 'font-medium' : ''}`}>
+            <p key={i} dir="auto" className={`border-l-2 px-3 break-words whitespace-pre-wrap ${layout.engine === 'v2' ? 'border-emerald-500' : 'border-zinc-300'} ${e.kind === 'heading' ? 'font-medium' : ''}`}>
               {toPlainText([e])}
             </p>
           ))}

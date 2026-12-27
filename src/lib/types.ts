@@ -37,6 +37,7 @@ export type BlockType =
   | 'footnote'
   | 'table-suspect'
   | 'figure-caption'
+  | 'equation'
   | 'figure-text'
   | 'running-head'
   | 'margin-text';

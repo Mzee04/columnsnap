@@ -18,7 +18,7 @@ function EntryView({ entry: e, markers }: { entry: Entry; markers: boolean }) {
   if (e.kind === 'heading') {
     const level = Math.min(4, e.level ?? 2);
     const Heading = `h${level + 1}` as 'h2' | 'h3' | 'h4' | 'h5';
-    return <Heading className={`${HEADING[level - 1]} ${level > 1 ? 'pt-2' : ''}`}>{e.text}</Heading>;
+    return <Heading dir="auto" className={`${HEADING[level - 1]} ${level > 1 ? 'pt-2' : ''}`}>{e.text}</Heading>;
   }
   if (e.kind === 'table' && e.rows) {
     const [head, ...rows] = e.rows;
@@ -28,11 +28,11 @@ function EntryView({ entry: e, markers }: { entry: Entry; markers: boolean }) {
         <div className="mt-1 overflow-x-auto">
           <table className="border-collapse text-[13px]">
             <thead>
-              <tr>{head.map((c, i) => <th key={i} className="border border-zinc-300 bg-zinc-50 px-2.5 py-1 text-left font-medium">{c}</th>)}</tr>
+              <tr>{head.map((c, i) => <th key={i} dir="auto" className="border border-zinc-300 bg-zinc-50 px-2.5 py-1 text-left font-medium">{c}</th>)}</tr>
             </thead>
             <tbody>
               {rows.map((r, i) => (
-                <tr key={i}>{r.map((c, j) => <td key={j} className="border border-zinc-300 px-2.5 py-1">{c}</td>)}</tr>
+                <tr key={i}>{r.map((c, j) => <td key={j} dir="auto" className="border border-zinc-300 px-2.5 py-1">{c}</td>)}</tr>
               ))}
             </tbody>
           </table>
@@ -40,7 +40,7 @@ function EntryView({ entry: e, markers }: { entry: Entry; markers: boolean }) {
       </div>
     );
   }
-  if (e.kind === 'caption') return <p className="text-zinc-600 italic">{e.text}</p>;
+  if (e.kind === 'caption') return <p dir="auto" className="text-zinc-600 italic">{e.text}</p>;
   if (e.kind === 'footnote') {
     return (
       <p className="text-xs text-zinc-600">
@@ -49,7 +49,8 @@ function EntryView({ entry: e, markers }: { entry: Entry; markers: boolean }) {
       </p>
     );
   }
-  return <p>{e.text}</p>;
+  if (e.kind === 'equation') return <p dir="ltr" className="pl-6 font-mono text-[13px]">{e.text}</p>;
+  return <p dir="auto">{e.text}</p>;
 }
 
 export function CleanOutput({ entries, markers, onMarkers }: Props) {

@@ -262,7 +262,7 @@ describe('low-confidence flags', () => {
     const [table] = by(l, 'table-suspect');
     expect(table.rows).toEqual(rows);
     expect(table.side).toBe('span');
-    expect(table.reason).toMatch(/aligned gaps across 4 columns/);
+    expect(table.reason).toMatch(/3 rows and 4 columns/);
     expect(l.blocks[l.blocks.indexOf(table) - 1].type).toBe('figure-caption');
     expect(toMarkdown(compose(l.blocks))).toContain('| Small | 12 | 4.1 | 71 |');
   });

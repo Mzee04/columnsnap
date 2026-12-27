@@ -3,7 +3,7 @@ import { endsSentence, joinWrapped } from './text';
 
 /** A unit of the final document. Blocks that continue one paragraph share an entry. */
 export interface Entry {
-  kind: 'heading' | 'paragraph' | 'table' | 'caption' | 'footnote';
+  kind: 'heading' | 'paragraph' | 'table' | 'caption' | 'footnote' | 'equation';
   text: string;
   level?: number;
   list?: Block['list'];
@@ -20,7 +20,7 @@ export interface ComposeOptions {
  * Turns ordered blocks into document entries. A paragraph interrupted by the gutter, a page break,
  * a footnote or a table is stitched back together when its first part does not end a sentence.
  */
-export function compose(blocks: Block[]): Entry[] {
+export function compose(blocks: Block[], vocabulary?: ReadonlySet<string>): Entry[] {
   const entries: Entry[] = [];
   let open: Entry | null = null;
   for (const b of blocks) {
@@ -28,14 +28,17 @@ export function compose(blocks: Block[]): Entry[] {
     if (b.type === 'table-suspect') entries.push({ kind: 'table', text: b.text, rows: b.rows, blockIds });
     else if (b.type === 'figure-caption') entries.push({ kind: 'caption', text: b.text, blockIds });
     else if (b.type === 'footnote') entries.push({ kind: 'footnote', text: b.text, blockIds });
-    else if (b.type === 'margin-text' || b.type === 'figure-text' || b.type === 'running-head') entries.push({ kind: 'paragraph', text: b.text, blockIds });
+    else if (b.type === 'equation') {
+      entries.push({ kind: 'equation', text: b.text, blockIds });
+      open = null;
+    } else if (b.type === 'margin-text' || b.type === 'figure-text' || b.type === 'running-head') entries.push({ kind: 'paragraph', text: b.text, blockIds });
     else if (b.headingLevel) {
       entries.push({ kind: 'heading', level: b.headingLevel, text: b.text, blockIds });
       open = null;
     } else {
       const continues = open !== null && !b.list && b.type !== 'spanning' && !endsSentence(open.text) && (/^\p{Ll}/u.test(b.text) || b.mayContinue);
       if (open && continues) {
-        open.text = joinWrapped(open.text, b.text).text;
+        open.text = joinWrapped(open.text, b.text, vocabulary).text;
         open.blockIds.push(b.id);
       } else {
         const entry: Entry = { kind: 'paragraph', text: b.text, list: b.list, blockIds };

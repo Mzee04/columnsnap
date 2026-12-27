@@ -11,15 +11,22 @@ interface Props {
   samples: Sample[];
   /** Sample id, or null when the reader's own file is open. */
   active: string | null;
-  fileName: string;
+  /** The reader's own files. */
+  files: { id: string; name: string }[];
+  current: string | null;
+  /** Progress of an export of every file, such as "2/5". */
+  exporting: string | null;
   page: number;
   pageCount: number;
   onSample: (s: Sample) => void;
-  onFile: (f: File) => void;
+  onFiles: (f: File[]) => void;
+  onSwitch: (id: string) => void;
+  onExport: () => void;
+  onCancelExport: () => void;
   onPage: (page: number) => void;
 }
 
-export function TopBar({ samples, active, fileName, page, pageCount, onSample, onFile, onPage }: Props) {
+export function TopBar({ samples, active, files, current, exporting, page, pageCount, onSample, onFiles, onSwitch, onExport, onCancelExport, onPage }: Props) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-zinc-300 bg-white px-4 py-2">
@@ -47,19 +54,40 @@ export function TopBar({ samples, active, fileName, page, pageCount, onSample, o
         <input
           ref={input}
           type="file"
+          multiple
           accept="application/pdf,.pdf"
           className="hidden"
-          aria-label="Open a PDF from this computer"
+          aria-label="Open PDFs from this computer"
           onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) onFile(f);
+            const chosen = [...(e.target.files ?? [])];
+            if (chosen.length > 0) onFiles(chosen);
             e.target.value = '';
           }}
         />
-        {active === null && fileName && (
-          <span className="max-w-52 truncate font-mono text-xs text-zinc-600" title={fileName}>
-            {fileName}
+        {files.length === 1 && current === files[0].id && (
+          <span className="max-w-52 truncate font-mono text-xs text-zinc-600" title={files[0].name}>
+            {files[0].name}
           </span>
+        )}
+        {(files.length > 1 || (files.length === 1 && current !== files[0].id)) && (
+          <select
+            aria-label="Open files"
+            className="h-8 max-w-56 truncate rounded-md border border-zinc-300 bg-white px-2 font-mono text-xs"
+            value={files.some((f) => f.id === current) ? current! : ''}
+            onChange={(e) => e.target.value && onSwitch(e.target.value)}
+          >
+            {!files.some((f) => f.id === current) && <option value="">Your files ({files.length})</option>}
+            {files.map((f, i) => (
+              <option key={f.id} value={f.id}>
+                {files.length > 1 ? `${i + 1}. ` : ''}{f.name}
+              </option>
+            ))}
+          </select>
+        )}
+        {files.length > 1 && (
+          <button type="button" className="btn" onClick={exporting ? onCancelExport : onExport}>
+            {exporting ? `Cancel export (${exporting})` : `Export ${files.length} files (.zip)`}
+          </button>
         )}
       </div>
 

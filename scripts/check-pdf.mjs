@@ -17,11 +17,15 @@ const { imageOps, readPage } = await vite.ssrLoadModule('/src/lib/pdfAdapter.ts'
 const { analyzeDocument, finalBlocks } = await vite.ssrLoadModule('/src/lib/document.ts');
 const { compose, toMarkdown } = await vite.ssrLoadModule('/src/lib/compose.ts');
 
-for (const file of files) {
+async function check(file) {
   const data = new Uint8Array(await readFile(file));
   const pdf = await getDocument({ data, fontExtraProperties: true, standardFontDataUrl: 'node_modules/pdfjs-dist/standard_fonts/', verbosity: 0 }).promise;
   const pages = [];
-  for (let n = 1; n <= pdf.numPages; n++) pages.push(await readPage(await pdf.getPage(n), imageOps(OPS)));
+  for (let n = 1; n <= pdf.numPages; n++) {
+    // The same rule as the app: one damaged page does not end the document.
+    const failed = { pageNumber: n, width: 612, height: 792, items: [], failed: true };
+    pages.push(await pdf.getPage(n).then((p) => readPage(p, imageOps(OPS))).catch(() => failed));
+  }
   const layouts = analyzeDocument(pages, 'v2');
   if (args.includes('--markdown')) {
     console.log(toMarkdown(compose(layouts.flatMap((l) => finalBlocks(l)))));
@@ -39,5 +43,14 @@ for (const file of files) {
     if (refs.length > 0) console.log(`References: ${refs.length} found, ${breaks} out of sequence`);
   }
   await pdf.loadingTask.destroy();
+}
+
+for (const file of files) {
+  try {
+    await check(file);
+  } catch (e) {
+    console.error(`${basename(file)}: ${e instanceof Error ? e.message : e}`);
+    process.exitCode = 1;
+  }
 }
 await vite.close();

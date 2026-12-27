@@ -1,8 +1,9 @@
-import { Check, Copy, Download, TriangleAlert } from 'lucide-react';
+import { Check, Copy, Download, Redo2, TriangleAlert, Undo2 } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { Block, EngineMode, PageLayout } from '../lib/types';
 import type { PageEdit } from '../lib/document';
 import { toMarkdown, toPlainText, type Entry } from '../lib/compose';
+import { saveAs } from '../lib/download';
 import { LAYOUT_LABEL, scannedMessage } from '../lib/labels';
 import { BlockInspector } from './BlockInspector';
 import { CleanOutput } from './CleanOutput';
@@ -34,6 +35,18 @@ interface Props {
   onInclude: (id: string, on: boolean) => void;
   onMove: (id: string, by: -1 | 1) => void;
   onReset: () => void;
+  onText: (id: string, text: string) => void;
+  onRows: (id: string, rows: string[][]) => void;
+  markers: boolean;
+  onMarkers: (on: boolean) => void;
+  /** Reading was stopped before the last page. */
+  stopped: boolean;
+  onStop: () => void;
+  onResume: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -75,8 +88,7 @@ function Notice({ tone, children }: { tone: 'amber' | 'red'; children: ReactNode
 }
 
 export function OutputPane(p: Props) {
-  const { layout, layouts, pageCount, engine, entries, tab, scope } = p;
-  const [markers, setMarkers] = useState(true);
+  const { layout, layouts, pageCount, engine, entries, tab, scope, markers, stopped } = p;
   const [copied, setCopied] = useState<'md' | 'txt' | 'failed' | null>(null);
   const timer = useRef<number>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -96,12 +108,7 @@ export function OutputPane(p: Props) {
     timer.current = window.setTimeout(() => setCopied(null), 1800);
   };
   const download = () => {
-    const url = URL.createObjectURL(new Blob([`${toMarkdown(entries, { markers })}\n`], { type: 'text/markdown;charset=utf-8' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${p.baseName}${scope === 'page' && pageCount > 1 ? `-p${layout.pageNumber}` : ''}.md`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveAs(`${toMarkdown(entries, { markers })}\n`, 'text/markdown;charset=utf-8', `${p.baseName}${scope === 'page' && pageCount > 1 ? `-p${layout.pageNumber}` : ''}.md`);
   };
 
   const tabs: [Tab, string][] = [
@@ -144,10 +151,23 @@ export function OutputPane(p: Props) {
             onChange={p.onScope}
             options={[
               { value: 'page', label: 'This page' },
-              { value: 'all', label: loading ? `Reading ${layouts.length}/${pageCount}` : 'All pages', disabled: loading },
+              { value: 'all', label: !loading ? 'All pages' : stopped ? `First ${layouts.length}` : `Reading ${layouts.length}/${pageCount}`, disabled: loading && !stopped },
             ]}
           />
         )}
+        {loading && (
+          <button type="button" className="btn h-9" onClick={stopped ? p.onResume : p.onStop}>
+            {stopped ? 'Continue reading' : 'Stop reading'}
+          </button>
+        )}
+        <span className="flex">
+          <button type="button" className="icon-btn" aria-label="Undo" title="Undo" disabled={!p.canUndo} onClick={p.onUndo}>
+            <Undo2 className="size-4" />
+          </button>
+          <button type="button" className="icon-btn" aria-label="Redo" title="Redo" disabled={!p.canRedo} onClick={p.onRedo}>
+            <Redo2 className="size-4" />
+          </button>
+        </span>
         <span className="sr-only" aria-live="polite">{copied && copied !== 'failed' ? 'Copied to clipboard' : ''}</span>
         {copied === 'failed' && <span className="text-xs text-red-700">The browser blocked copying. Use Download instead.</span>}
       </div>
@@ -160,7 +180,7 @@ export function OutputPane(p: Props) {
             label="Gutter Jumps Fixed"
             value={layout.gutterJumpsFixed}
             tone={layout.gutterJumpsFixed ? 'text-emerald-700' : ''}
-            note={layout.gutter && layout.gutterJumpsFixed === 0 ? 'File order was already right' : undefined}
+            note={(layout.gutter || layout.layout === 'multi-column') && layout.gutterJumpsFixed === 0 ? 'File order was already right' : undefined}
           />
         )}
         <Stat label="De-hyphenated Words" value={layout.dehyphenatedCount} />
@@ -197,6 +217,7 @@ export function OutputPane(p: Props) {
       </div>
 
       {layout.layout === 'scanned' && <Notice tone="amber">{scannedMessage(layout.pageNumber, layout.glyphCount)}</Notice>}
+      {stopped && scope === 'all' && <Notice tone="amber">Reading was stopped. This is the first {layouts.length} of {pageCount} pages.</Notice>}
       {skipped.length > 0 && !(unreadable && layouts.length === 1) && (
         <Notice tone="amber">Not included because they are scanned: page{skipped.length > 1 ? 's' : ''} {skipped.join(', ')}.</Notice>
       )}
@@ -214,17 +235,17 @@ export function OutputPane(p: Props) {
 
       <div id="output-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 overflow-auto">
         {layout.layout === 'empty' && scope === 'page' ? (
-          <p className="p-4 text-zinc-600">{layout.notes.length > 0 ? 'There is no text to show.' : `Page ${layout.pageNumber} is blank.`}</p>
+          <p className="p-4 text-zinc-600">{layout.notes.length > 0 ? 'There is no text to show.' : `No text or images were found on page ${layout.pageNumber}.`}</p>
         ) : tab === 'clean' ? (
           empty ? (
             <p className="p-4 text-zinc-600">{unreadable ? 'There is no text to copy from this page.' : 'Every block on this page is excluded.'}</p>
           ) : (
-            <CleanOutput entries={entries} markers={markers} onMarkers={setMarkers} />
+            <CleanOutput entries={entries} markers={markers} onMarkers={p.onMarkers} />
           )
         ) : tab === 'diff' ? (
           <DiffView layout={layout} entries={p.pageEntries} />
         ) : (
-          <BlockInspector blocks={p.blocks} edit={p.edit} selected={p.selected} onSelect={p.onSelect} onInclude={p.onInclude} onMove={p.onMove} onReset={p.onReset} />
+          <BlockInspector blocks={p.blocks} edit={p.edit} selected={p.selected} onSelect={p.onSelect} onInclude={p.onInclude} onMove={p.onMove} onReset={p.onReset} onText={p.onText} onRows={p.onRows} />
         )}
       </div>
     </section>

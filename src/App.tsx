@@ -1,9 +1,12 @@
 import { X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { EngineMode } from './lib/types';
-import { compose } from './lib/compose';
-import { analyzeDocument, finalBlocks, moveBlock, orderBlocks, type PageEdit } from './lib/document';
-import { usePdfDocument } from './hooks/usePdfDocument';
+import { compose, toMarkdown } from './lib/compose';
+import { analyzeDocument, documentBlocks, documentVocabulary, editKey, finalBlocks, moveBlock, orderBlocks, type DocumentEdits, type PageEdit } from './lib/document';
+import { saveAs } from './lib/download';
+import { record, redo, startHistory, undo, type History } from './lib/history';
+import { zip } from './lib/zip';
+import { readAllPages, usePdfDocument, type SourceFile } from './hooks/usePdfDocument';
 import { DropOverlay } from './components/DropOverlay';
 import { OutputPane, type Scope, type Tab } from './components/OutputPane';
 import type { OverlayMode } from './components/Overlay';
@@ -16,29 +19,63 @@ const SAMPLES: Sample[] = [
   { id: 'scan', label: 'Scanned PDF', file: '03-scanned-image-only.pdf' },
 ];
 
+/** Above this, reading can take long enough, or enough memory, to be worth asking first. */
+const LARGE_FILE = 60 * 1024 * 1024;
+const megabytes = (n: number) => `${Math.round(n / 1024 / 1024)} MB`;
+const NO_EDITS = startHistory<DocumentEdits>({});
+
 async function fetchSample(file: string): Promise<ArrayBuffer> {
   const res = await fetch(`${import.meta.env.BASE_URL}samples/${file}`);
   if (!res.ok) throw new Error(`The sample could not be loaded (${res.status}).`);
   return res.arrayBuffer();
 }
 
+/** Shows its content only after a moment, so quick work never flashes a message. */
+function Late({ children }: { children: ReactNode }) {
+  const [due, setDue] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setDue(true), 500);
+    return () => clearTimeout(timer);
+  }, []);
+  return due ? children : null;
+}
+
 export function App() {
-  const { doc, error, opening, open, setError } = usePdfDocument();
+  const { doc, error, opening, open, cancelOpening, stop, resume, setError } = usePdfDocument();
   const [page, setPage] = useState(1);
   const [engine, setEngine] = useState<EngineMode>('v2');
   const [overlay, setOverlay] = useState<OverlayMode>('both');
   const [tab, setTab] = useState<Tab>('clean');
   const [scope, setScope] = useState<Scope>('page');
   const [selected, setSelected] = useState<string | null>(null);
-  const [edits, setEdits] = useState<Record<string, PageEdit>>({});
+  const [markers, setMarkers] = useState(true);
+  /** Changes to every document opened so far, so switching files does not lose them. */
+  const [histories, setHistories] = useState<Record<string, History<DocumentEdits>>>({});
+  const [files, setFiles] = useState<SourceFile[]>([]);
+  const [large, setLarge] = useState<File[] | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const exportRun = useRef(0);
+  const nextId = useRef(1);
 
-  const openSample = useCallback((s: Sample) => void open(s.file, () => fetchSample(s.file)), [open]);
-  const openFile = useCallback(
-    (f: File) => {
-      if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) setError(`"${f.name}" is not a PDF.`);
-      else void open(f.name, () => f.arrayBuffer());
+  const openSample = useCallback((s: Sample) => void open({ id: s.id, name: s.file, getBytes: () => fetchSample(s.file) }), [open]);
+  const addFiles = useCallback(
+    (chosen: File[]) => {
+      const added = chosen.map((f) => ({ id: `file-${nextId.current++}`, name: f.name, getBytes: () => f.arrayBuffer() }));
+      setLarge(null);
+      setFiles((all) => [...all, ...added]);
+      void open(added[0]);
     },
-    [open, setError],
+    [open],
+  );
+  const openFiles = useCallback(
+    (chosen: File[]) => {
+      const pdfs = chosen.filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+      const other = chosen.filter((f) => !pdfs.includes(f));
+      if (pdfs.some((f) => f.size > LARGE_FILE)) setLarge(pdfs);
+      else if (pdfs.length > 0) addFiles(pdfs);
+      if (other.length > 0) setError(`Not a PDF: ${other.map((f) => f.name).join(', ')}.`);
+    },
+    [addFiles, setError],
   );
   useEffect(() => openSample(SAMPLES[0]), [openSample]);
 
@@ -49,7 +86,6 @@ export function App() {
     setPage(1);
     setScope('page');
     setSelected(null);
-    setEdits({});
   }
 
   const pageCount = doc?.proxy.numPages ?? 0;
@@ -65,42 +101,111 @@ export function App() {
     setSelected(null);
   };
 
+  const id = doc?.id ?? '';
+  const history = histories[id] ?? NO_EDITS;
+  const edits = history.present;
+  const step = useCallback(
+    (move: (h: History<DocumentEdits>) => History<DocumentEdits>) => setHistories((all) => (all[id] ? { ...all, [id]: move(all[id]) } : all)),
+    [id],
+  );
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSelected(null);
+      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && (e.target as HTMLInputElement).type !== 'checkbox';
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !typing && /^[zy]$/i.test(e.key)) {
+        e.preventDefault();
+        step(e.shiftKey || e.key.toLowerCase() === 'y' ? redo : undo);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey || (e.target instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.role === 'tab'))) return;
       if (e.key === 'ArrowLeft') go(page - 1);
       if (e.key === 'ArrowRight') go(page + 1);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go, page]);
+  }, [go, page, step]);
 
-  const layouts = useMemo(() => (doc ? analyzeDocument(doc.pages, engine) : []), [doc, engine]);
+  const layouts = useMemo(() => (doc ? analyzeDocument(doc.pages, engine, doc.pages.length === doc.proxy.numPages || doc.stopped) : []), [doc, engine]);
+  const vocabulary = useMemo(() => documentVocabulary(layouts), [layouts]);
   const layout = layouts[page - 1] ?? null;
-  const editKey = (n: number) => `${engine}-${n}`;
-  const edit = edits[editKey(page)];
+  const key = editKey(engine, page);
+  const edit = edits[key];
   const blocks = useMemo(() => (layout ? orderBlocks(layout.blocks, edit) : []), [layout, edit]);
-  const pageEntries = useMemo(() => (layout ? compose(finalBlocks(layout, edit)) : []), [layout, edit]);
+  const pageEntries = useMemo(() => (layout ? compose(finalBlocks(layout, edit), vocabulary) : []), [layout, edit, vocabulary]);
   const entries = useMemo(
-    () => (scope === 'page' ? pageEntries : compose(layouts.flatMap((l) => finalBlocks(l, edits[`${engine}-${l.pageNumber}`])))),
-    [scope, pageEntries, layouts, edits, engine],
+    () => (scope === 'page' ? pageEntries : compose(documentBlocks(layouts, edits), vocabulary)),
+    [scope, pageEntries, layouts, edits, vocabulary],
   );
 
-  const change = (update: (e: PageEdit) => PageEdit) => setEdits((all) => ({ ...all, [editKey(page)]: update(all[editKey(page)] ?? { included: {} }) }));
-  const include = (id: string, on: boolean) => change((e) => ({ ...e, included: { ...e.included, [id]: on } }));
-  const move = (id: string, by: -1 | 1) => change((e) => ({ ...e, order: moveBlock(blocks, id, by) }));
+  const setEdits = (update: (all: DocumentEdits) => DocumentEdits) =>
+    setHistories((all) => {
+      const h = all[id] ?? NO_EDITS;
+      return { ...all, [id]: record(h, update(h.present)) };
+    });
+  const change = (update: (e: PageEdit) => PageEdit) => setEdits((all) => ({ ...all, [key]: update(all[key] ?? { included: {} }) }));
+  const include = (block: string, on: boolean) => change((e) => ({ ...e, included: { ...e.included, [block]: on } }));
+  const move = (block: string, by: -1 | 1) => change((e) => ({ ...e, order: moveBlock(blocks, block, by) }));
+  const correctText = (block: string, text: string) => change((e) => ({ ...e, text: { ...e.text, [block]: text } }));
+  const correctRows = (block: string, rows: string[][]) => change((e) => ({ ...e, rows: { ...e.rows, [block]: rows } }));
   const reset = () =>
     setEdits((all) => {
-      const { [editKey(page)]: _, ...rest } = all;
+      const { [key]: _, ...rest } = all;
       return rest;
     });
 
-  const active = SAMPLES.find((s) => s.file === doc?.name)?.id ?? (doc ? null : 'paper');
+  const exportAll = async () => {
+    const run = ++exportRun.current;
+    const going = () => run === exportRun.current;
+    const done: { name: string; text: string }[] = [];
+    const failed: string[] = [];
+    const empty: string[] = [];
+    for (const [i, file] of files.entries()) {
+      setExporting(`${i + 1}/${files.length}`);
+      try {
+        const pages = await readAllPages(file, going);
+        if (!pages) return;
+        const all = analyzeDocument(pages, engine);
+        const text = toMarkdown(compose(documentBlocks(all, histories[file.id]?.present ?? {}), documentVocabulary(all)), { markers });
+        if (text.trim()) done.push({ name: `${file.name.replace(/\.pdf$/i, '')}.md`, text: `${text}\n` });
+        else empty.push(file.name);
+      } catch {
+        failed.push(file.name);
+      }
+      if (!going()) return;
+    }
+    setExporting(null);
+    if (done.length > 0) saveAs(zip(done), 'application/zip', 'columnsnap.zip');
+    const problems = [failed.length > 0 && `Could not be opened: ${failed.join(', ')}.`, empty.length > 0 && `No text to export: ${empty.join(', ')}.`].filter(Boolean);
+    if (problems.length > 0) setError(problems.join(' '));
+  };
+  const cancelExport = () => {
+    exportRun.current++;
+    setExporting(null);
+  };
+
+  const active = SAMPLES.find((s) => s.id === doc?.id)?.id ?? (doc ? null : 'paper');
 
   return (
     <div className="flex min-h-full flex-col lg:h-dvh">
-      <TopBar samples={SAMPLES} active={active} fileName={doc?.name ?? ''} page={page} pageCount={pageCount} onSample={openSample} onFile={openFile} onPage={go} />
+      <TopBar samples={SAMPLES} active={active} files={files} current={doc?.id ?? null} exporting={exporting} page={page} pageCount={pageCount} onSample={openSample} onFiles={openFiles} onSwitch={(f) => void open(files.find((q) => q.id === f)!)} onExport={() => void exportAll()} onCancelExport={cancelExport} onPage={go} />
+      {large && (
+        <div role="alertdialog" aria-label="Large file" className="flex flex-wrap items-center gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-amber-950">
+          <span className="flex-1">
+            {large.filter((f) => f.size > LARGE_FILE).map((f) => `${f.name} is ${megabytes(f.size)}`).join('. ')}. A file this large can be slow to open and may run out of memory in this tab.
+          </span>
+          <button type="button" className="btn" onClick={() => addFiles(large)}>Open anyway</button>
+          <button type="button" className="btn" onClick={() => setLarge(null)}>Cancel</button>
+        </div>
+      )}
+      {opening && doc && (
+        <Late key={opening}>
+        <div role="status" className="flex items-center gap-3 border-b border-zinc-300 bg-zinc-50 px-4 py-2">
+          <span className="min-w-0 flex-1 truncate">Opening {opening}</span>
+          <button type="button" className="btn" onClick={cancelOpening}>Cancel</button>
+        </div>
+        </Late>
+      )}
       {error && (
         <div role="alert" className="flex items-center gap-3 border-b border-red-200 bg-red-50 px-4 py-2 text-red-900">
           <span className="flex-1">{error}</span>
@@ -109,7 +214,7 @@ export function App() {
           </button>
         </div>
       )}
-      <main className="grid min-h-0 flex-1 grid-cols-1 divide-zinc-300 max-lg:divide-y lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:divide-x" aria-busy={opening}>
+      <main className="grid min-h-0 flex-1 grid-cols-1 divide-zinc-300 max-lg:divide-y lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:divide-x" aria-busy={opening !== null}>
         <PdfPane
           proxy={doc?.proxy ?? null}
           pageNumber={page}
@@ -145,12 +250,23 @@ export function App() {
             onInclude={include}
             onMove={move}
             onReset={reset}
+            onText={correctText}
+            onRows={correctRows}
+            markers={markers}
+            onMarkers={setMarkers}
+            stopped={doc?.stopped ?? false}
+            onStop={stop}
+            onResume={resume}
+            canUndo={history.past.length > 0}
+            canRedo={history.future.length > 0}
+            onUndo={() => step(undo)}
+            onRedo={() => step(redo)}
           />
         ) : (
           <section className="bg-white p-4 text-zinc-600">{doc ? `Reading page ${page} of ${pageCount}` : error ? 'No document is open.' : 'Opening the sample'}</section>
         )}
       </main>
-      <DropOverlay onFile={openFile} />
+      <DropOverlay onFiles={openFiles} />
     </div>
   );
 }

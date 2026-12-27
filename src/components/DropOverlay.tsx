@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
-/** Accepts a PDF dropped anywhere on the window. */
-export function DropOverlay({ onFile }: { onFile: (f: File) => void }) {
+/** Accepts PDFs dropped anywhere on the window. */
+export function DropOverlay({ onFiles }: { onFiles: (f: File[]) => void }) {
   const [active, setActive] = useState(false);
   const depth = useRef(0);
   useEffect(() => {
@@ -23,8 +23,8 @@ export function DropOverlay({ onFile }: { onFile: (f: File) => void }) {
       e.preventDefault();
       depth.current = 0;
       setActive(false);
-      const file = e.dataTransfer?.files[0];
-      if (file) onFile(file);
+      const files = [...(e.dataTransfer?.files ?? [])];
+      if (files.length > 0) onFiles(files);
     };
     window.addEventListener('dragenter', enter);
     window.addEventListener('dragover', over);
@@ -36,13 +36,13 @@ export function DropOverlay({ onFile }: { onFile: (f: File) => void }) {
       window.removeEventListener('dragleave', leave);
       window.removeEventListener('drop', drop);
     };
-  }, [onFile]);
+  }, [onFiles]);
   if (!active) return null;
   return (
     <div className="pointer-events-none fixed inset-0 z-50 bg-white/85 p-6">
       <div className="flex size-full flex-col items-center justify-center rounded-lg border-2 border-dashed border-emerald-600">
-        <p className="text-xl font-semibold">Drop the PDF to open it</p>
-        <p className="mt-1 text-zinc-600">It stays on this computer.</p>
+        <p className="text-xl font-semibold">Drop one or more PDFs to open them</p>
+        <p className="mt-1 text-zinc-600">They stay on this computer.</p>
       </div>
     </div>
   );

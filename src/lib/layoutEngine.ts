@@ -3,13 +3,15 @@
  *
  * Geometry only: every decision below can be traced to a measured position, width or font size.
  * v2 (default) finds the gutter from an occupancy histogram and keeps full-width blocks intact.
+ * Right-to-left pages are mirrored first and mirrored back at the end, so one set of rules serves both.
  * v1 cuts the page at 50% and exists so the two can be compared.
  */
-import type { Block, BlockType, EngineMode, Gutter, PageInput, PageLayout, RawLine, RawSegment, Side } from './types';
+import type { Block, BlockType, EngineMode, Gutter, PageInput, PageLayout, RawLine, RawSegment, Side, TextItem } from './types';
 import { attachDropCaps, bodySize, groupLines, makeLine, median, percentile, toRuns, unionRect, type Line, type Run } from './geometry';
 import { fileOrder, writesColumns } from './fileOrder';
-import { buildHistogram, detectGutter, hasManyColumns } from './gutter';
-import { buildVocabulary, joinWrapped, normalizeText } from './text';
+import { buildHistogram, detectGutter, findManyColumns, type Column } from './gutter';
+import { TABLE_CAPTION, captionedTables, findTableRuns, rotatedHeader, tableRows } from './tables';
+import { RTL, buildVocabulary, joinWrapped, normalizeText } from './text';
 
 export const MIN_GLYPHS = 15;
 
@@ -18,6 +20,8 @@ export interface AnalyzeOptions {
   gutterHint?: Gutter | null;
   /** Keys (see `headKey`) of headers and footers that repeat across the document. */
   repeated?: ReadonlySet<string>;
+  /** Words seen intact anywhere in the document. Evidence for which line-end hyphens to keep. */
+  vocabulary?: ReadonlySet<string>;
 }
 
 const CAPTION = /^(?:figure|fig\.?|table)\s*\d+(?:\.\d+)*(?!\s+[a-z])/i;
@@ -35,58 +39,16 @@ const ITEM_NUMBER = /^\(?(\d{1,2})[.)]\s/;
 const REFERENCE_START = /^\[\d{1,3}\](?!\s*(?:\p{Ll}|[,.;:)]))/u;
 const NOTE_START = /^(?:[*\u2020\u2021\u00A7\u00B6]|\d{1,2}\s?\p{Lu})/u;
 
-// ---------------------------------------------------------------- tables
+// ---------------------------------------------------------------- equations
 
-const anchors = (l: Line) => l.segments.map((s) => [s.x0, (s.x0 + s.x1) / 2, s.x1]);
+const MATH_SIGN = /[=\u2260\u2264\u2265\u2248\u2261\u221D\u2208\u2211\u220F\u222B\u221A\u2202\u2207\u2192\u21A6]/;
+const EQUATION_NUMBER = /\(\d{1,3}(?:\.\d{1,3})?[a-z]?\)$/;
+const MATH_WORDS = /^(?:arg|argmax|argmin|softmax|sigmoid|relu|tanh|sinh|cosh|exp|min|max|logs?|sin|cos|tan|with|where|subject|otherwise|then|diag|rank|trace)$/i;
+const longWords = (s: string) => (s.match(/\p{L}{4,}/gu) ?? []).filter((w) => !MATH_WORDS.test(w)).length;
 
-/** Number of cells in `a` that line up with a cell in `b` by left edge, centre or right edge. */
-function alignedCells(a: Line, b: Line, skipFirst = false): number {
-  const tol = 0.5 * Math.max(a.size, b.size);
-  const other = anchors(b);
-  return anchors(a).filter((cell, i) => !(skipFirst && i === 0) && other.some((o) => cell.some((v, k) => Math.abs(v - o[k]) <= tol))).length;
-}
-
-/** Marks runs of at least two consecutive lines whose internal gaps line up. */
-function findTableRuns(lines: Line[], eligible: (l: Line) => boolean = () => true): [number, number][] {
-  const close = (a: Line, b: Line) => b.baseline - a.baseline < 3.2 * Math.max(a.size, b.size);
-  const seed = (i: number) =>
-    i + 1 < lines.length && [lines[i], lines[i + 1]].every((l) => l.segments.length >= 3 && eligible(l)) &&
-    close(lines[i], lines[i + 1]) && alignedCells(lines[i], lines[i + 1]) >= 2;
-  const extends_ = (l: Line, next: Line) => l.segments.length >= 2 && eligible(l) && alignedCells(l, next, true) >= 1;
-  const runs: [number, number][] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!seed(i)) continue;
-    let from = i;
-    let to = i + 1;
-    while (to + 1 < lines.length && close(lines[to], lines[to + 1]) && extends_(lines[to + 1], lines[to])) to++;
-    const floor = runs.length ? runs[runs.length - 1][1] + 1 : 0;
-    while (from > floor && close(lines[from - 1], lines[from]) && extends_(lines[from - 1], lines[from])) from--;
-    runs.push([from, to]);
-    i = to;
-  }
-  return runs;
-}
-
-/** Assigns every cell to a column so that rows with empty cells still line up. */
-function tableRows(lines: Line[]): string[][] {
-  const widest = lines.reduce((a, b) => (b.segments.length > a.segments.length ? b : a));
-  const centers = anchors(widest);
-  return lines.map((l) => {
-    const row = new Array<string>(centers.length).fill('');
-    for (const cell of anchors(l).map((a, i) => ({ a, text: l.segments[i].text }))) {
-      let best = 0;
-      let dist = Infinity;
-      centers.forEach((c, i) => {
-        const d = Math.min(...c.map((v, k) => Math.abs(v - cell.a[k])));
-        if (d < dist) {
-          dist = d;
-          best = i;
-        }
-      });
-      row[best] = row[best] ? `${row[best]} ${cell.text}` : cell.text;
-    }
-    return row;
-  });
+/** A formula on a line of its own: a mathematical sign, hardly any words, and set in from the margin or numbered. */
+function isEquation(l: Line, left: number): boolean {
+  return MATH_SIGN.test(l.text) && longWords(l.text) <= 1 && !/[a-z]{4,}[.,;]?$/.test(l.text) && (l.x0 > left + 0.8 * l.size || EQUATION_NUMBER.test(l.text)) && l.text.length >= 3;
 }
 
 // ---------------------------------------------------------------- page regions
@@ -123,8 +85,17 @@ function splitRegions(runs: Run[], gutter: Gutter, body: number): Regions {
   for (const [from, to] of findTableRuns(rows, (l) => bothSides(l) && !prose(l))) {
     const run = rows.slice(from, to + 1);
     const cells = (pick: (x: number) => boolean) => Math.max(...run.map((l) => l.segments.filter((s) => pick((s.x0 + s.x1) / 2)).length));
+    // Two tables side by side, each with a caption in its own column.
+    const captioned = (inside: (s: { x0: number; x1: number }) => boolean) =>
+      rows.some((l) => l.baseline > run[0].baseline - 8 * body && l.baseline < run[run.length - 1].baseline + 8 * body && l.segments.some((s) => TABLE_CAPTION.test(s.text) && inside(s)));
+    if (captioned((s) => s.x1 <= hi) && captioned((s) => s.x0 >= lo)) continue;
     if (run.length < 3 && (cells((x) => x < center) < 2 || cells((x) => x >= center) < 2)) continue;
     run.forEach((l) => kind.set(l, 'table'));
+  }
+
+  for (const [from, to] of captionedTables(rows, rightEdge - leftEdge, (l) => l.x0 < center && l.x1 > center && l.runs.some((r) => sideOf(r) === 'span'))) {
+    const zone = rows.slice(from, to + 1);
+    if (zone.filter(bothSides).length >= Math.max(3, 0.3 * zone.length)) zone.forEach((l) => kind.set(l, 'table'));
   }
 
   for (const row of rows) {
@@ -192,7 +163,7 @@ export function headKey(l: Line, pageHeight: number): string | null {
   return zone && text.replace(/[^\p{L}]/gu, '').length >= 3 ? `${zone}:${text}` : null;
 }
 
-export const headKeys = (page: PageInput): string[] => groupLines(toRuns(page.items)).flatMap((l) => headKey(l, page.height) ?? []);
+export const headKeys = (page: PageInput): string[] => groupLines(readingRuns(page).runs).flatMap((l) => headKey(l, page.height) ?? []);
 
 /** A header that does not repeat: one small or all-capitals line, alone above the text of a later page. */
 function isLoneHeader(rows: Line[], page: PageInput, body: number): boolean {
@@ -232,10 +203,12 @@ interface Context {
   vocabulary: ReadonlySet<string>;
   titleSize: number;
   flag: boolean;
+  /** Rotated runs used as table headers, so they are not also listed as margin text. */
+  used: Set<TextItem>;
 }
 
 interface Draft {
-  kind: 'text' | 'heading' | 'table' | 'caption' | 'note' | 'page-number';
+  kind: 'text' | 'heading' | 'table' | 'caption' | 'note' | 'page-number' | 'equation';
   lines: Line[];
   indented: boolean;
   list?: Block['list'];
@@ -278,7 +251,8 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
   const inTable = new Map<Line, number>();
   lines.forEach((l) => forcedTables.has(l) && inTable.set(l, -1));
   if (ctx.flag) {
-    findTableRuns(lines).forEach(([from, to], n) => lines.slice(from, to + 1).forEach((l) => inTable.set(l, forcedTables.has(l) ? -1 : n)));
+    captionedTables(lines, Math.max(...lines.map((l) => l.x1)) - Math.min(...lines.map((l) => l.x0))).forEach(([from, to], n) => lines.slice(from, to + 1).forEach((l) => !inTable.has(l) && inTable.set(l, 1000 + n)));
+    findTableRuns(lines).filter(([from, to]) => !lines.slice(from, to + 1).some((l) => inTable.has(l) && !forcedTables.has(l))).forEach(([from, to], n) => lines.slice(from, to + 1).forEach((l) => inTable.set(l, forcedTables.has(l) ? -1 : n)));
   }
   const text = lines.filter((l) => !inTable.has(l) && Math.abs(l.size - body) < 0.12 * body);
   const ref = text.length > 0 ? text : lines;
@@ -317,6 +291,17 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
     const sameSize = prev !== undefined && Math.abs(l.size - prev.size) <= 0.08 * prev.size;
     const near = sameSize && gap <= 1.35 * Math.max(pitch * (l.size / body), 1.15 * l.size);
 
+    if (ctx.flag && !items.has(l)) {
+      // Limits, numerators and denominators sit on lines of their own around the main one.
+      const part = (q: Line | undefined) => q !== undefined && !inTable.has(q) && longWords(q.text) === 0 && q.x0 > left + 0.8 * q.size && !PAGE_NUMBER.test(q.text);
+      const tight = (a: Line, b: Line) => Math.abs(a.baseline - b.baseline) < 1.9 * body;
+      if (isEquation(l, left) || (part(l) && ((next && tight(l, next) && isEquation(next, left)) || (cur?.kind === 'equation' && tight(l, prev))))) {
+        if (cur?.kind === 'equation' && tight(l, prev)) cur.lines.push(l);
+        else start('equation');
+        return;
+      }
+    }
+
     // Body text beside a page of small print is larger than average, but it runs on for lines.
     if (!items.has(l) && (l.bold || !runsOn(i)) && looksLikeHeading(l, prev, right - left, pitch, ctx.proseSize)) {
       const wraps = cur?.kind === 'heading' && near && l.bold === prev.bold && !NUMBERED.test(l.text) && !NAMED_HEADING.test(l.text);
@@ -327,7 +312,7 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
     // "... see Table 2 and / Fig. 4. First, ..." is a sentence that happens to wrap at the label.
     const midSentence = near && !/^\S+\s*[\d.]*\d\s*[:|\u2013\u2014]/.test(l.text) && cur?.kind === 'text' && !/[.!?:]$/.test(prev.text) && prev.x1 > right - 0.15 * (right - left);
     if (isCaption(l.text) && !midSentence && (!near || cur?.kind === 'table' || CAPTION_LABEL.test(l.text) || BARE_LABEL.test(l.text))) return void start('caption');
-    if (!cur || cur.kind === 'heading' || cur.kind === 'table' || cur.kind === 'page-number' || !near) return void start('text');
+    if (!cur || cur.kind === 'heading' || cur.kind === 'table' || cur.kind === 'equation' || cur.kind === 'page-number' || !near) return void start('text');
     if (cur.kind === 'caption') return void cur.lines.push(l);
 
     const centred = Math.abs((l.x0 + l.x1) / 2 - (prev.x0 + prev.x1) / 2) < 0.6 * l.size && l.x0 > left + l.size && prev.x0 > left + l.size;
@@ -396,8 +381,12 @@ function toBlock(d: Draft, side: Side, first: boolean, ctx: Context): Block {
     set('footnote', 0.5, 'Page number: a lone number at the page edge. Left out unless you include it.');
     block.includedByDefault = false;
   } else if (d.kind === 'table') {
-    block.rows = tableRows(d.lines);
-    set('table-suspect', 0.45, `Possible table: ${d.lines.length} consecutive lines share aligned gaps across ${block.rows[0].length} columns. Check the cells before relying on them.`);
+    const header = d.lines[0].runs[0].mirrored ? [] : rotatedHeader(d.lines, ctx.page.items);
+    header.forEach((it) => ctx.used.add(it));
+    block.rows = tableRows(d.lines, header);
+    set('table-suspect', 0.45, `Possible table: ${d.lines.length} lines read as ${block.rows.length} rows and ${block.rows[0].length} columns. Check the cells before relying on them.`);
+  } else if (d.kind === 'equation') {
+    set('equation', 0.45, 'Equation: symbols come out as plain characters, without fractions, superscripts or layout. Check it against the page.');
   } else if (d.kind === 'caption') {
     set('figure-caption', 0.7, `Caption: starts with "${text.match(/^\S+\s*[\d.]*\d/)?.[0] ?? text.slice(0, 10)}". It may interrupt the paragraph around it.`);
   } else if (gutter && side === 'span') {
@@ -420,6 +409,7 @@ function toBlock(d: Draft, side: Side, first: boolean, ctx: Context): Block {
 /** Labels, axis ticks and box text, as opposed to a sentence that ends just above a figure. */
 function looksLikeFigureText(b: Block, size: number, body: number): boolean {
   if (b.type === 'figure-caption' || b.type === 'footnote') return false;
+  if (b.type === 'equation') return b.text.length < 40;
   if (b.type === 'table-suspect') return true;
   if (NUMBERED.test(b.text) || NAMED_HEADING.test(b.text)) return false;
   if (/[.!?:]$/.test(b.text) && b.text.length > 25) return false;
@@ -504,10 +494,10 @@ function describeRaw(page: PageInput, sideOf: SideLookup) {
 }
 
 /** Moves straight from one column to the other. Passing through a full-width block is not a jump. */
-export function countJumps(sides: Side[]): number {
+export function countJumps<T>(sides: T[], none: T = 'span' as T): number {
   let jumps = 0;
   for (let i = 1; i < sides.length; i++) {
-    if (sides[i] !== 'span' && sides[i - 1] !== 'span' && sides[i] !== sides[i - 1]) jumps++;
+    if (sides[i] !== none && sides[i - 1] !== none && sides[i] !== sides[i - 1]) jumps++;
   }
   return jumps;
 }
@@ -523,6 +513,70 @@ function sliceAt(run: Run, x: number): Run[] {
     { ...run, text: a.trim(), x1: x - 0.01 },
     { ...run, text: b.trim(), x0: x + 0.01, spaceBefore: false },
   ].filter((r) => r.text);
+}
+
+/** True when most letters on the page are Hebrew or Arabic. */
+function isRightToLeft(page: PageInput): boolean {
+  let rtl = 0;
+  let all = 0;
+  for (const it of page.items) {
+    rtl += it.str.match(RTL)?.length ?? 0;
+    all += it.str.match(/\p{L}/gu)?.length ?? 0;
+  }
+  return rtl > 0.5 * all;
+}
+
+/** Runs in reading direction. On a right-to-left page x is measured from the right edge. */
+function readingRuns(page: PageInput): { runs: Run[]; rtl: boolean } {
+  const runs = toRuns(page.items);
+  const rtl = isRightToLeft(page);
+  return { rtl, runs: rtl ? runs.map((r) => ({ ...r, x0: page.width - r.x1, x1: page.width - r.x0, mirrored: true })) : runs };
+}
+
+const swapSide = (s: Side): Side => (s === 'left' ? 'right' : s === 'right' ? 'left' : s);
+const mirrorGutter = (g: Gutter, width: number): Gutter => ({ ...g, x0: width - g.x1, x1: width - g.x0, center: width - g.center });
+
+/** Undoes the mirroring, so boxes and sides describe the page as it is drawn. */
+function mirrorBlock(b: Block, width: number): Block {
+  const type = b.type === 'column-left' ? 'column-right' : b.type === 'column-right' ? 'column-left' : b.type;
+  return { ...b, type, side: swapSide(b.side), bbox: { ...b.bbox, x0: width - b.bbox.x1, x1: width - b.bbox.x0 } };
+}
+
+interface Band {
+  spanning: Line[];
+  columns: Line[][];
+}
+
+/** Cuts a page with three or more columns into bands, at the lines that cross a gap between columns. */
+function bandsOf(runs: Run[], columns: Column[], body: number): Band[] {
+  const gaps = columns.slice(1).map((c, i) => ({ x0: columns[i].x1, x1: c.x0, mid: (columns[i].x1 + c.x0) / 2 }));
+  const crosses = (row: Line) =>
+    gaps.some((g) => {
+      if (row.runs.some((r) => r.x0 < g.mid && r.x1 > g.mid)) return true;
+      const before = Math.max(-Infinity, ...row.runs.filter((r) => r.x1 <= g.mid).map((r) => r.x1));
+      const after = Math.min(Infinity, ...row.runs.filter((r) => r.x0 >= g.mid).map((r) => r.x0));
+      return after - before < 0.6 * (g.x1 - g.x0);
+    });
+  // A short title may fit inside one column without starting where that column starts.
+  const title = (row: Line) => row.size >= 1.25 * body && row.segments.length === 1 && !columns.some((c) => Math.abs(c.x0 - row.x0) < 0.5 * row.size);
+  const rows = groupLines(runs);
+  const spanning = rows.filter((l) => crosses(l) || title(l));
+  const flowing = new Set(spanning);
+  const rest = rows.filter((l) => !flowing.has(l)).flatMap((l) => l.runs);
+  const flows = columns.map((_, i) => groupLines(rest.filter((r) => gaps.filter((g) => (r.x0 + r.x1) / 2 > g.mid).length === i)));
+  const bands: Band[] = [{ spanning: [], columns: columns.map(() => []) }];
+  let top = -Infinity;
+  for (const line of [...spanning, null]) {
+    const to = line ? line.baseline : Infinity;
+    const part = flows.map((f) => f.filter((q) => q.baseline > top && q.baseline <= to));
+    if (part.some((q) => q.length > 0)) {
+      bands[bands.length - 1].columns = part;
+      if (line) bands.push({ spanning: [], columns: columns.map(() => []) });
+    }
+    if (line) bands[bands.length - 1].spanning.push(line);
+    top = to;
+  }
+  return bands;
 }
 
 export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): PageLayout {
@@ -554,7 +608,8 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     return { ...result, ...raw, layout: glyphCount === 0 && page.hasImages === false ? 'empty' : 'scanned' };
   }
 
-  const initial = toRuns(page.items);
+  const { runs: initial, rtl } = readingRuns(page);
+  const hint = options.gutterHint && rtl ? mirrorGutter(options.gutterHint, page.width) : options.gutterHint;
   const body = bodySize(initial);
   const all = attachDropCaps(initial, body);
   const heads =
@@ -564,17 +619,17 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
   const headRuns = new Set(heads.flatMap((l) => l.runs));
   const runs = all.filter((r) => !headRuns.has(r));
   const histogram = buildHistogram(runs, page.width, body);
-  const many = hasManyColumns(runs, histogram, page.width, body);
-  const gutter = many ? null : detectGutter(runs, histogram, page.width, body, options.gutterHint);
+  const many = findManyColumns(runs, histogram, page.width, body);
+  const gutter = many ? null : detectGutter(runs, histogram, page.width, body, hint);
   // Without a gutter, the text is one column unless the page or the file itself says otherwise.
-  const stored = gutter ? [] : fileOrder(runs);
-  const unsure = !gutter && (many || writesColumns(stored, body));
+  const stored = gutter || many ? [] : fileOrder(runs);
+  const unsure = !gutter && !many && writesColumns(stored, body);
   const regions = gutter ? splitRegions(runs, gutter, body) : null;
 
   const sides = new Map<number, Side>();
   if (regions) {
     for (const [side, lines] of [['span', regions.spanning], ['left', regions.left], ['right', regions.right]] as const) {
-      lines.forEach((l) => l.runs.forEach((r) => sides.set(r.index, side)));
+      lines.forEach((l) => l.runs.forEach((r) => sides.set(r.index, rtl ? swapSide(side) : side)));
     }
   }
   const raw = describeRaw(page, (i) => sides.get(i) ?? 'span');
@@ -586,11 +641,16 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     body,
     proseSize,
     gutter,
-    vocabulary: new Set(),
+    vocabulary: options.vocabulary ?? new Set(),
     titleSize: Math.max(0, ...rows.filter((l) => l.baseline < 0.45 * page.height && l.text.length > 5).map((l) => l.size)),
     flag: engine === 'v2',
+    used: new Set(),
+  };
+  const learn = (lines: Line[]) => {
+    ctx.vocabulary = options.vocabulary ?? buildVocabulary(lines.map((l) => l.text));
   };
   let blocks: Block[] = [];
+  let manyJumps = 0;
   const sizes = new Map<Block, number>();
   const emit = (drafts: Draft[], side: Side) =>
     drafts.forEach((d, i) => {
@@ -615,13 +675,13 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     const cut = runs.flatMap((r) => sliceAt(r, mid));
     const left = groupLines(cut.filter((r) => (r.x0 + r.x1) / 2 < mid));
     const right = groupLines(cut.filter((r) => (r.x0 + r.x1) / 2 >= mid));
-    ctx.vocabulary = buildVocabulary([...left, ...right].map((l) => l.text));
+    learn([...left, ...right]);
     emit(segment(left, ctx), 'left');
     emit(segment(right, ctx), 'right');
     blocks.forEach((b) => (b.confidence = 0.5));
   } else if (regions) {
     const { spanning, spanningTables, left, right } = regions;
-    ctx.vocabulary = buildVocabulary([...spanning, ...left, ...right].map((l) => l.text));
+    learn([...spanning, ...left, ...right]);
     // Page numbers are set aside first, so one above a column does not hide where its text resumes.
     const text = (lines: Line[]) => takeFootnotes(lines.filter((q) => !isFolio(q)), page.height, proseSize);
     const folio = [...spanning, ...left, ...right].filter(isFolio);
@@ -654,24 +714,47 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     emit(notesOf(s.notes), 'span');
     emit(notesOf(folio), 'span');
     blocks = foldFigureText(blocks, sizes, body);
+  } else if (many) {
+    learn(rows);
+    const folio = rows.filter(isFolio);
+    const numbers = new Set(folio.flatMap((l) => l.runs));
+    const bands = bandsOf(runs.filter((q) => !numbers.has(q)), many, body);
+    const notes: Line[] = [];
+    bands.forEach((band, i) => {
+      emit(segment(band.spanning, ctx), 'span');
+      for (const lines of band.columns) {
+        const cut = i === bands.length - 1 ? takeFootnotes(lines, page.height, proseSize) : { flow: lines, notes: [] };
+        emit(segment(cut.flow, ctx), 'span');
+        notes.push(...cut.notes);
+      }
+    });
+    emit(notesOf(notes), 'span');
+    emit(notesOf(folio), 'span');
+    blocks.forEach((b) => (b.confidence = Math.min(b.confidence, 0.8)));
+    blocks = foldFigureText(blocks, sizes, body);
+    result.notes.push('This page has three or more columns. They were read one after another, so check the order by eye.');
+    const columnAt = (r: Run) => (many.findIndex((c, i) => i === many.length - 1 || (r.x0 + r.x1) / 2 < (c.x1 + many[i + 1].x0) / 2));
+    const across = new Set(bands.flatMap((b) => b.spanning.flatMap((l) => l.runs.map((r) => r.index))));
+    const path = [...runs].sort((a, b) => a.index - b.index).map((r) => (across.has(r.index) || numbers.has(r) ? -1 : columnAt(r)));
+    manyJumps = countJumps(path, -1) - countJumps(bands.flatMap((b) => [-1, ...b.columns.flatMap((c, i) => (c.length > 0 ? [i] : []))]), -1);
   } else if (unsure) {
-    ctx.vocabulary = buildVocabulary(rows.map((l) => l.text));
+    learn(rows);
     const isNumber = (l: Line) => isFolio(l);
     for (const chunk of stored) emit(segment(chunk.filter((l) => !isNumber(l)), ctx), 'span');
     emit(notesOf(stored.flat().filter(isNumber)), 'span');
     blocks.forEach((b) => (b.confidence = Math.min(b.confidence, 0.6)));
     result.notes.push(
-      `${many ? 'This page has three or more columns, and ColumnSnap handles two.' : 'The columns on this page could not be told apart.'} The order stored in the file was kept, so check it by eye.`,
+      'The columns on this page could not be told apart. The order stored in the file was kept, so check it by eye.',
     );
   } else {
-    ctx.vocabulary = buildVocabulary(rows.map((l) => l.text));
+    learn(rows);
     const { flow, notes } = takeFootnotes(rows, page.height, body);
     emit(segment(flow, ctx), 'span');
     emit(notesOf(notes), 'span');
     blocks = foldFigureText(blocks, sizes, body);
     const wide = rows.filter((l) => l.segments.length >= 3).length;
     if (wide >= 8 && wide >= 0.4 * rows.length) {
-      result.notes.push('This page looks like a large table or has three or more columns. ColumnSnap handles two, so check the order by eye.');
+      result.notes.push('This page looks like a large table, or has columns that could not be told apart. Check the order by eye.');
     }
   }
 
@@ -680,7 +763,8 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
     const foot = l.baseline > page.height / 2;
     blocks.push({ ...block, type: 'running-head', confidence: 0.6, includedByDefault: false, reason: `Running ${foot ? 'footer' : 'header'}: it would interrupt text that continues across pages. Left out unless you include it.` });
   }
-  const rotated = page.items.filter((it) => it.rotated && it.str.trim());
+  if (rtl) blocks = blocks.map((b) => mirrorBlock(b, page.width));
+  const rotated = page.items.filter((it) => it.rotated && it.str.trim() && !ctx.used.has(it));
   if (engine === 'v2') {
     // One block per vertical line of text, so a margin stamp and an axis label stay apart.
     const stamps: (typeof rotated)[] = [];
@@ -706,19 +790,17 @@ export function analyzePage(page: PageInput, options: AnalyzeOptions = {}): Page
   if (unreadable > 0.1 * glyphCount) {
     result.notes.push(`${Math.round((unreadable / glyphCount) * 100)}% of the characters on this page have no Unicode mapping. Reordering cannot repair them.`);
   }
-  const rtl = page.items.reduce((n, it) => n + (it.str.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu)?.length ?? 0), 0);
-  if (rtl > 0.3 * glyphCount) result.notes.push('This page is mostly right-to-left text. ColumnSnap reads columns and lines from left to right, so the order will be wrong.');
   const rawGutterJumps = countJumps(raw.rawSegments.map((q) => q.side));
   const cleanJumps = countJumps(blocks.filter((b) => b.type !== 'margin-text').map((b) => b.side));
   return {
     ...result,
     ...raw,
-    layout: gutter ? 'two-column' : unsure ? 'multi-column' : 'one-column',
-    gutter,
-    histogram,
+    layout: gutter ? 'two-column' : many || unsure ? 'multi-column' : 'one-column',
+    gutter: gutter && rtl ? mirrorGutter(gutter, page.width) : gutter,
+    histogram: rtl ? histogram.reverse() : histogram,
     blocks,
     rawGutterJumps,
-    gutterJumpsFixed: gutter && engine === 'v2' ? Math.max(0, rawGutterJumps - cleanJumps) : 0,
+    gutterJumpsFixed: engine !== 'v2' ? 0 : gutter ? Math.max(0, rawGutterJumps - cleanJumps) : Math.max(0, manyJumps),
     dehyphenatedCount: blocks.reduce((n, b) => n + b.dehyphenated.length, 0),
   };
 }
