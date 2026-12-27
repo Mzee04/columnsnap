@@ -47,6 +47,11 @@ interface Props {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  /** Whether there are edits and where they are kept, or null without any. */
+  editStatus: string | null;
+  onClearEdits: () => void;
+  /** The reader asked to look at a block on the page. */
+  onReview: () => void;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -98,7 +103,10 @@ export function OutputPane(p: Props) {
   const unreadable = layout.layout === 'scanned' || layout.layout === 'empty';
   const flags = p.blocks.filter((b) => b.reason);
   const flagged = flags.length;
-  const nextFlag = () => p.onSelect(flags[(flags.findIndex((b) => b.id === p.selected) + 1) % flagged].id);
+  const nextFlag = () => {
+    p.onReview();
+    p.onSelect(flags[(flags.findIndex((b) => b.id === p.selected) + 1) % flagged].id);
+  };
   const skipped = scope === 'all' ? layouts.filter((l) => l.layout === 'scanned').map((l) => l.pageNumber) : [];
 
   const copy = async (kind: 'md' | 'txt') => {
@@ -171,6 +179,15 @@ export function OutputPane(p: Props) {
         <span className="sr-only" aria-live="polite">{copied && copied !== 'failed' ? 'Copied to clipboard' : ''}</span>
         {copied === 'failed' && <span className="text-xs text-red-700">The browser blocked copying. Use Download instead.</span>}
       </div>
+
+      {p.editStatus && (
+        <p role="status" className="flex items-center gap-3 border-b border-zinc-300 bg-emerald-50 px-4 py-1.5 text-xs text-emerald-900">
+          <span className="flex-1">{p.editStatus}</span>
+          <button type="button" className="underline underline-offset-2 hover:text-zinc-950" title="Removes every edit to this document. You can undo it." onClick={p.onClearEdits}>
+            Clear all edits
+          </button>
+        </p>
+      )}
 
       <dl className="grid grid-cols-2 divide-x divide-zinc-200 border-b border-zinc-300 sm:grid-cols-4">
         {engine === 'v1' ? (

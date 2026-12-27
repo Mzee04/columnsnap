@@ -5,12 +5,14 @@ import { compose, toMarkdown } from './lib/compose';
 import { analyzeDocument, documentBlocks, documentVocabulary, editKey, finalBlocks, moveBlock, orderBlocks, type DocumentEdits, type PageEdit } from './lib/document';
 import { saveAs } from './lib/download';
 import { record, redo, startHistory, undo, type History } from './lib/history';
+import { loadEdits, saveEdits } from './lib/savedEdits';
 import { zip } from './lib/zip';
 import { readAllPages, usePdfDocument, type SourceFile } from './hooks/usePdfDocument';
 import { DropOverlay } from './components/DropOverlay';
 import { OutputPane, type Scope, type Tab } from './components/OutputPane';
 import type { OverlayMode } from './components/Overlay';
 import { PdfPane } from './components/PdfPane';
+import { Segmented } from './components/Segmented';
 import { TopBar, type Sample } from './components/TopBar';
 
 const SAMPLES: Sample[] = [
@@ -45,11 +47,14 @@ export function App() {
   const [page, setPage] = useState(1);
   const [engine, setEngine] = useState<EngineMode>('v2');
   const [overlay, setOverlay] = useState<OverlayMode>('both');
+  const [arrows, setArrows] = useState(true);
+  /** Which half is shown on a screen too narrow for both. */
+  const [view, setView] = useState<'pdf' | 'text'>('pdf');
   const [tab, setTab] = useState<Tab>('clean');
   const [scope, setScope] = useState<Scope>('page');
   const [selected, setSelected] = useState<string | null>(null);
   const [markers, setMarkers] = useState(true);
-  /** Changes to every document opened so far, so switching files does not lose them. */
+  /** Changes to every document opened so far, by contents, so switching files does not lose them. */
   const [histories, setHistories] = useState<Record<string, History<DocumentEdits>>>({});
   const [files, setFiles] = useState<SourceFile[]>([]);
   const [large, setLarge] = useState<File[] | null>(null);
@@ -57,7 +62,7 @@ export function App() {
   const exportRun = useRef(0);
   const nextId = useRef(1);
 
-  const openSample = useCallback((s: Sample) => void open({ id: s.id, name: s.file, getBytes: () => fetchSample(s.file) }), [open]);
+  const openSample = useCallback((s: Sample) => void open({ id: s.id, name: s.file, sample: true, getBytes: () => fetchSample(s.file) }), [open]);
   const addFiles = useCallback(
     (chosen: File[]) => {
       const added = chosen.map((f) => ({ id: `file-${nextId.current++}`, name: f.name, getBytes: () => f.arrayBuffer() }));
@@ -86,6 +91,8 @@ export function App() {
     setPage(1);
     setScope('page');
     setSelected(null);
+    const { fingerprint } = doc;
+    if (fingerprint && !histories[fingerprint]) setHistories((all) => ({ ...all, [fingerprint]: startHistory(loadEdits(fingerprint)) }));
   }
 
   const pageCount = doc?.proxy.numPages ?? 0;
@@ -101,9 +108,20 @@ export function App() {
     setSelected(null);
   };
 
-  const id = doc?.id ?? '';
+  const fingerprint = doc?.fingerprint ?? null;
+  const id = fingerprint ?? doc?.id ?? '';
   const history = histories[id] ?? NO_EDITS;
   const edits = history.present;
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    if (fingerprint) setSaveFailed(!saveEdits(fingerprint, edits));
+  }, [fingerprint, edits]);
+  const editStatus =
+    Object.keys(edits).length === 0 ? null
+    : !fingerprint ? 'Edited, kept until you reload'
+    : saveFailed ? 'Edited, but this browser would not save it'
+    : history.past.length === 0 && history.future.length === 0 ? 'Your earlier edits were restored'
+    : 'Edits saved in this browser';
   const step = useCallback(
     (move: (h: History<DocumentEdits>) => History<DocumentEdits>) => setHistories((all) => (all[id] ? { ...all, [id]: move(all[id]) } : all)),
     [id],
@@ -163,10 +181,12 @@ export function App() {
     for (const [i, file] of files.entries()) {
       setExporting(`${i + 1}/${files.length}`);
       try {
-        const pages = await readAllPages(file, going);
-        if (!pages) return;
+        const read = await readAllPages(file, going);
+        if (!read) return;
+        const { pages, fingerprint: from } = read;
+        const saved = histories[from ?? file.id]?.present ?? (from ? loadEdits(from) : {});
         const all = analyzeDocument(pages, engine);
-        const text = toMarkdown(compose(documentBlocks(all, histories[file.id]?.present ?? {}), documentVocabulary(all)), { markers });
+        const text = toMarkdown(compose(documentBlocks(all, saved), documentVocabulary(all)), { markers });
         if (text.trim()) done.push({ name: `${file.name.replace(/\.pdf$/i, '')}.md`, text: `${text}\n` });
         else empty.push(file.name);
       } catch {
@@ -214,7 +234,20 @@ export function App() {
           </button>
         </div>
       )}
-      <main className="grid min-h-0 flex-1 grid-cols-1 divide-zinc-300 max-lg:divide-y lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:divide-x" aria-busy={opening !== null}>
+      <div className="sticky top-0 z-20 border-b border-zinc-300 bg-zinc-50 px-3 py-2 lg:hidden">
+        <Segmented
+          label="View"
+          fill
+          value={view}
+          onChange={setView}
+          options={[
+            { value: 'pdf', label: 'PDF page' },
+            { value: 'text', label: 'Recovered text' },
+          ]}
+        />
+      </div>
+      <main className="grid min-h-0 flex-1 grid-cols-1 divide-zinc-300 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:divide-x" aria-busy={opening !== null}>
+        <div className={`flex min-h-0 min-w-0 flex-col ${view === 'pdf' ? '' : 'max-lg:hidden'}`}>
         <PdfPane
           proxy={doc?.proxy ?? null}
           pageNumber={page}
@@ -222,6 +255,8 @@ export function App() {
           blocks={blocks}
           edit={edit}
           overlay={overlay}
+          arrows={arrows}
+          onArrows={setArrows}
           engine={engine}
           selected={selected}
           onOverlay={setOverlay}
@@ -229,6 +264,8 @@ export function App() {
           onSelect={setSelected}
           onInclude={include}
         />
+        </div>
+        <div className={`flex min-h-0 min-w-0 flex-col bg-white ${view === 'text' ? '' : 'max-lg:hidden'}`}>
         {layout ? (
           <OutputPane
             layout={layout}
@@ -261,10 +298,14 @@ export function App() {
             canRedo={history.future.length > 0}
             onUndo={() => step(undo)}
             onRedo={() => step(redo)}
+            editStatus={editStatus}
+            onClearEdits={() => setEdits(() => ({}))}
+            onReview={() => setView('pdf')}
           />
         ) : (
           <section className="bg-white p-4 text-zinc-600">{doc ? `Reading page ${page} of ${pageCount}` : error ? 'No document is open.' : 'Opening the sample'}</section>
         )}
+        </div>
       </main>
       <DropOverlay onFiles={openFiles} />
     </div>

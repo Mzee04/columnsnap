@@ -17,8 +17,8 @@ function cached(page: PageInput, engine: EngineMode, hint: Gutter | null, repeat
 /** Words seen intact anywhere in the document. The "-" marks a block's first word as possibly the end of one broken before it. */
 export const documentVocabulary = (layouts: PageLayout[]): Set<string> => buildVocabulary(layouts.flatMap((l) => l.blocks.flatMap((b) => ['-', ...b.lines])));
 
-/** Analyses every page, then revisits pages with no gutter of their own using the document's gutter. */
-export function analyzeDocument(pages: PageInput[], engine: EngineMode, complete = true): PageLayout[] {
+/** Analyses every page, then revisits pages with no gutter of their own using the document's gutter. Pauses after each page. */
+function* analysis(pages: PageInput[], engine: EngineMode, complete: boolean): Generator<void, PageLayout[]> {
   // A header or footer counts as repeated once the same wording appears on two pages.
   const counts = new Map<string, number>();
   const keys = pages.map((p) => {
@@ -28,11 +28,39 @@ export function analyzeDocument(pages: PageInput[], engine: EngineMode, complete
     return k;
   });
   const repeated = keys.map((k) => k.filter((key) => counts.get(key)! >= 2));
-  const first = pages.map((p, i) => cached(p, 'v2', null, repeated[i]));
+  const first: PageLayout[] = [];
+  for (const [i, p] of pages.entries()) {
+    first.push(cached(p, 'v2', null, repeated[i]));
+    yield;
+  }
   const hint = documentGutter(first);
   // Only once every page is in, or each new page would mean reading all the others again.
   const vocabulary = complete && pages.length > 1 ? documentVocabulary(first) : undefined;
-  return pages.map((p, i) => cached(p, engine, first[i].gutter || !hint ? null : hint, repeated[i], vocabulary));
+  const layouts: PageLayout[] = [];
+  for (const [i, p] of pages.entries()) {
+    layouts.push(cached(p, engine, first[i].gutter || !hint ? null : hint, repeated[i], vocabulary));
+    yield;
+  }
+  return layouts;
+}
+
+export function analyzeDocument(pages: PageInput[], engine: EngineMode, complete = true): PageLayout[] {
+  const steps = analysis(pages, engine, complete);
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+  }
+}
+
+/** Does the same work in short slices, so the page stays responsive. Results are cached: analyzeDocument is then immediate. */
+export async function prepareDocument(pages: PageInput[], engine: EngineMode, slice = 12): Promise<void> {
+  const steps = analysis(pages, engine, true);
+  let started = performance.now();
+  while (!steps.next().done) {
+    if (performance.now() - started < slice) continue;
+    await new Promise((resolve) => setTimeout(resolve));
+    started = performance.now();
+  }
 }
 
 /** The reader's changes to one page. */

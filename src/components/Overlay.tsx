@@ -32,12 +32,14 @@ interface Props {
   blocks: Block[];
   edit?: PageEdit;
   mode: OverlayMode;
+  /** Off: only the arrows into and out of the selected block. */
+  arrows: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
 }
 
 /** The red path: along each stored line, then on to wherever the file goes next. */
-function RawPath({ layout, faint }: { layout: PageLayout; faint: boolean }) {
+function RawPath({ layout, faint, arrows }: { layout: PageLayout; faint: boolean; arrows: boolean }) {
   const { along, moves, jumps } = useMemo(() => {
     const segs = layout.rawSegments;
     // Just under the text, so the page stays readable.
@@ -56,15 +58,15 @@ function RawPath({ layout, faint }: { layout: PageLayout; faint: boolean }) {
   return (
     <g fill="none" stroke={RED} pointerEvents="none" opacity={faint ? 0.75 : 1}>
       <path d={along} strokeWidth={0.8} strokeDasharray="3 2.4" opacity={0.55} />
-      <path d={moves} strokeWidth={0.7} strokeDasharray="2 2.4" opacity={0.35} />
-      {jumps.map((d, i) => (
+      {arrows && <path d={moves} strokeWidth={0.7} strokeDasharray="2 2.4" opacity={0.35} />}
+      {arrows && jumps.map((d, i) => (
         <path key={i} d={d} strokeWidth={1.1} strokeDasharray="4 2" markerEnd="url(#red-arrow)" />
       ))}
     </g>
   );
 }
 
-export function Overlay({ layout, blocks, edit, mode, selected, onSelect }: Props) {
+export function Overlay({ layout, blocks, edit, mode, arrows, selected, onSelect }: Props) {
   if (mode === 'off') return null;
   const green = mode !== 'red';
   const active = blocks.filter((b) => isIncluded(b, edit));
@@ -113,11 +115,11 @@ export function Overlay({ layout, blocks, edit, mode, selected, onSelect }: Prop
           );
         })}
 
-      {mode !== 'green' && <RawPath layout={layout} faint={mode === 'both'} />}
+      {mode !== 'green' && <RawPath layout={layout} faint={mode === 'both'} arrows={arrows} />}
 
       {green && (
         <g pointerEvents="none">
-          {active.slice(1).map((b, i) => (
+          {active.slice(1).map((b, i) => (arrows || selected === b.id || selected === active[i].id) && (
             <path key={b.id} d={flowPath(active[i], b, layout)} fill="none" stroke={GREEN} strokeWidth={1.4} strokeLinejoin="round" markerEnd="url(#green-arrow)" />
           ))}
           {active.map((b) => {

@@ -1,12 +1,16 @@
 import { useCallback, useRef, useState } from 'react';
 import type { PageInput } from '../lib/types';
 import { IMAGE_OPS, explainPdfError, openPdf, type PDFDocumentProxy } from '../lib/pdf';
+import { prepareDocument } from '../lib/document';
 import { readPage } from '../lib/pdfAdapter';
+import { fingerprintOf } from '../lib/savedEdits';
 
 export interface SourceFile {
   id: string;
   name: string;
   getBytes: () => Promise<ArrayBuffer>;
+  /** Bundled samples start clean on every visit, so edits to them are not saved. */
+  sample?: boolean;
 }
 
 export interface OpenDocument {
@@ -14,6 +18,8 @@ export interface OpenDocument {
   /** Id of the file it came from. */
   id: string;
   name: string;
+  /** Identifies the file's contents, or null when edits to it are not saved. */
+  fingerprint: string | null;
   proxy: PDFDocumentProxy;
   /** Pages read so far, in order. */
   pages: PageInput[];
@@ -52,7 +58,12 @@ export function usePdfDocument() {
       const stopped = run !== reading.current;
       if (!stopped) pages.push(page);
       // Batched, to keep long documents responsive.
-      if (stopped || n === proxy.numPages || performance.now() - updated > 400) {
+      const last = stopped || n === proxy.numPages;
+      if (last) {
+        await prepareDocument(pages, 'v2');
+        if (shown.current?.key !== key) return;
+      }
+      if (last || performance.now() - updated > 400) {
         updated = performance.now();
         show({ ...shown.current, pages: [...pages], stopped });
       }
@@ -68,12 +79,15 @@ export function usePdfDocument() {
       setError(null);
       let proxy: PDFDocumentProxy | null = null;
       try {
-        proxy = await openPdf(new Uint8Array(await file.getBytes()));
+        const bytes = await file.getBytes();
+        // Hashed first: PDF.js takes the bytes over.
+        const fingerprint = file.sample ? null : await fingerprintOf(bytes);
+        proxy = await openPdf(new Uint8Array(bytes));
         const pages: PageInput[] = [await readOrMark(proxy, 1)];
         // Cancelled, or a document chosen later is already on screen.
         if (key < cancelled.current || (shown.current && shown.current.key > key)) return void proxy.loadingTask.destroy();
         void shown.current?.proxy.loadingTask.destroy();
-        const next: OpenDocument = { key, id: file.id, name: file.name, proxy, pages, stopped: false };
+        const next: OpenDocument = { key, id: file.id, name: file.name, fingerprint, proxy, pages, stopped: false };
         show(next);
         if (newest()) setOpening(null);
         await readRest(next);
@@ -112,15 +126,18 @@ async function readOrMark(proxy: PDFDocumentProxy, n: number): Promise<PageInput
 }
 
 /** Reads a whole file without showing it, for exporting several at once. */
-export async function readAllPages(file: SourceFile, keepGoing: () => boolean): Promise<PageInput[] | null> {
-  const proxy = await openPdf(new Uint8Array(await file.getBytes()));
+export async function readAllPages(file: SourceFile, keepGoing: () => boolean): Promise<{ pages: PageInput[]; fingerprint: string | null } | null> {
+  const bytes = await file.getBytes();
+  const fingerprint = await fingerprintOf(bytes);
+  const proxy = await openPdf(new Uint8Array(bytes));
   try {
     const pages: PageInput[] = [];
     for (let n = 1; n <= proxy.numPages; n++) {
       if (!keepGoing()) return null;
       pages.push(await readOrMark(proxy, n));
     }
-    return pages;
+    await prepareDocument(pages, 'v2');
+    return { pages, fingerprint };
   } finally {
     void proxy.loadingTask.destroy();
   }

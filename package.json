@@ -10,6 +10,7 @@
   "scripts": {
     "copy-pdfjs-assets": "node scripts/copy-pdfjs-assets.mjs",
     "generate-samples": "node scripts/generate-samples.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
     "check-pdf": "node scripts/check-pdf.mjs",
     "predev": "npm run copy-pdfjs-assets",
     "dev": "vite",

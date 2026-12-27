@@ -48,6 +48,19 @@
   }
 }
 
+/* Fingers need larger targets than a mouse. */
+@media (pointer: coarse) {
+  .segmented > button {
+    @apply py-1.5;
+  }
+  .btn {
+    @apply h-9;
+  }
+  .icon-btn {
+    @apply size-9;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

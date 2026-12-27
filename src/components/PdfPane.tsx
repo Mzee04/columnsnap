@@ -18,6 +18,8 @@ interface Props {
   blocks: Block[];
   edit?: PageEdit;
   overlay: OverlayMode;
+  arrows: boolean;
+  onArrows: (on: boolean) => void;
   engine: EngineMode;
   selected: string | null;
   onOverlay: (m: OverlayMode) => void;
@@ -39,19 +41,23 @@ function useDevicePixelRatio(): number {
 }
 
 /** Says what the colours mean, showing only the ones on screen. */
-function Legend({ overlay }: { overlay: OverlayMode }) {
+function Legend({ overlay, arrows, onArrows }: Pick<Props, 'overlay' | 'arrows' | 'onArrows'>) {
   const line = (color: string, dashed = false) => <span className={`inline-block w-5 border-t-2 ${dashed ? 'border-dashed' : ''} ${color}`} aria-hidden="true" />;
   return (
-    <p className="flex flex-wrap gap-x-4 gap-y-0.5 border-b border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-700">
+    <div className="flex flex-wrap gap-x-4 gap-y-0.5 border-b border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-700">
       {overlay !== 'green' && <span className="flex items-center gap-1.5">{line('border-red-500', true)} Order stored in the file</span>}
       {overlay !== 'red' && <span className="flex items-center gap-1.5">{line('border-emerald-500')} Recovered reading order</span>}
       {overlay !== 'red' && <span className="flex items-center gap-1.5"><span className="inline-block size-3 rounded-xs border border-amber-500 bg-amber-100" aria-hidden="true" /> Worth checking, click for the reason</span>}
-    </p>
+      <label className="flex cursor-pointer items-center gap-1.5 lg:ml-auto" title="When off, only the arrows of the selected block are drawn.">
+        <input type="checkbox" className="size-3.5 accent-zinc-900" checked={arrows} onChange={(e) => onArrows(e.target.checked)} />
+        Arrows
+      </label>
+    </div>
   );
 }
 
 export function PdfPane(props: Props) {
-  const { proxy, pageNumber, layout, blocks, edit, overlay, engine, selected, onOverlay, onEngine, onSelect, onInclude } = props;
+  const { proxy, pageNumber, layout, blocks, edit, overlay, arrows, onArrows, engine, selected, onOverlay, onEngine, onSelect, onInclude } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [paneWidth, setPaneWidth] = useState(0);
@@ -110,15 +116,17 @@ export function PdfPane(props: Props) {
     scroller.current?.scrollTo({ top: 0 });
   }, [proxy, pageNumber]);
 
-  // Bring a block chosen in the inspector into view.
+  const visible = paneWidth > 0;
+  // Bring a block chosen in the inspector into view. On a phone the window scrolls, not the pane.
   useEffect(() => {
-    if (!selected) return;
-    const box = scroller.current?.querySelector(`[data-block="${selected}"]`)?.getBoundingClientRect();
+    if (!selected || !visible) return;
+    const target = scroller.current?.querySelector(`[data-block="${selected}"]`);
+    const box = target?.getBoundingClientRect();
     const pane = scroller.current?.getBoundingClientRect();
-    if (box && pane && (box.top < pane.top || box.top > pane.bottom - 60)) {
-      scroller.current!.scrollBy({ top: box.top - pane.top - 80, behavior: 'smooth' });
+    if (box && pane && (box.top < Math.max(pane.top, 60) || box.top > Math.min(pane.bottom, innerHeight) - 60)) {
+      target!.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
     }
-  }, [selected]);
+  }, [selected, visible]);
 
   const step = (dir: 1 | -1) => {
     const next = dir > 0 ? ZOOMS.find((z) => z > scale + 0.01) : ZOOMS.findLast((z) => z < scale - 0.01);
@@ -151,14 +159,14 @@ export function PdfPane(props: Props) {
         />
       </div>
 
-      {overlay !== 'off' && <Legend overlay={overlay} />}
+      {overlay !== 'off' && <Legend overlay={overlay} arrows={arrows} onArrows={onArrows} />}
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} className="min-h-0 flex-1 overflow-auto bg-zinc-200 [scrollbar-gutter:stable]">
         {layout && (
           <div className="w-fit min-w-full p-4">
             <div className="relative mx-auto border border-zinc-300 bg-white" style={{ width: layout.width * scale + 2, height: layout.height * scale + 2 }}>
               <canvas ref={canvas} className="absolute inset-0 size-full" aria-label={`Page ${pageNumber} of the PDF`} role="img" />
-              <Overlay layout={layout} blocks={blocks} edit={edit} mode={overlay} selected={selected} onSelect={onSelect} />
+              <Overlay layout={layout} blocks={blocks} edit={edit} mode={overlay} arrows={arrows} selected={selected} onSelect={onSelect} />
               {engine === 'v1' && overlay !== 'off' && layout.blocks.length > 0 && (
                 <div className="pointer-events-none absolute inset-y-0 left-1/2 border-l-2 border-dashed border-red-500" aria-hidden="true">
                   <span className="absolute top-1.5 left-1.5 rounded-sm bg-red-600 px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap text-white">cut at 50%</span>

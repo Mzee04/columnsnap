@@ -35,7 +35,7 @@ export function findTableRuns(lines: Line[], eligible: (l: Line) => boolean = ()
 }
 
 /** At least a third of the words are numbers. */
-function numeric(l: Line): boolean {
+export function numeric(l: Line): boolean {
   const w = l.text.split(' ');
   return w.length >= 4 && w.filter((t) => NUMBER.test(t)).length >= 0.3 * w.length;
 }
@@ -43,8 +43,9 @@ function numeric(l: Line): boolean {
 /**
  * Finds the lines that belong to a captioned table, above or below the caption. The caption is the
  * evidence that the rows are a table, so they do not have to line up the way `findTableRuns` needs.
+ * Two lines of `columnText` in a row mean the table has ended and the columns have resumed.
  */
-export function captionedTables(lines: Line[], width: number, isCaption: (l: Line) => boolean = () => true): [number, number][] {
+export function captionedTables(lines: Line[], width: number, isCaption: (l: Line) => boolean = () => true, columnText: (l: Line) => boolean = () => false): [number, number][] {
   const tabular = (l: Line) => {
     if (numeric(l)) return true;
     if (l.segments.length === 1) return l.x1 - l.x0 < 0.5 * width;
@@ -60,7 +61,8 @@ export function captionedTables(lines: Line[], width: number, isCaption: (l: Lin
       const wraps = (l: Line, before: Line) => l.segments.length === 1 && Math.abs(l.size - caption.size) < 0.3 && l.baseline - before.baseline < 1.5 * l.size;
       if (dir === 1) while (j < lines.length && wraps(lines[j], lines[j - 1])) j++;
       const start = j;
-      while (lines[j] && near(lines[j], lines[j - dir]) && tabular(lines[j]) && !/^(?:table|fig)/i.test(lines[j].text)) j += dir;
+      const resumed = (k: number) => columnText(lines[k]) && lines[k + dir] !== undefined && columnText(lines[k + dir]);
+      while (lines[j] && !resumed(j) && near(lines[j], lines[j - dir]) && tabular(lines[j]) && !/^(?:table|fig)/i.test(lines[j].text)) j += dir;
       let [from, to] = dir === 1 ? [start, j - 1] : [j + 1, start];
       const row = (l: Line) => l.segments.length >= 2 || numeric(l);
       const zone = lines.slice(from, to + 1).filter(row);

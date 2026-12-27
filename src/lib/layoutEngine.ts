@@ -10,7 +10,7 @@ import type { Block, BlockType, EngineMode, Gutter, PageInput, PageLayout, RawLi
 import { attachDropCaps, bodySize, groupLines, makeLine, median, percentile, toRuns, unionRect, type Line, type Run } from './geometry';
 import { fileOrder, writesColumns } from './fileOrder';
 import { buildHistogram, detectGutter, findManyColumns, type Column } from './gutter';
-import { TABLE_CAPTION, captionedTables, findTableRuns, rotatedHeader, tableRows } from './tables';
+import { TABLE_CAPTION, captionedTables, findTableRuns, numeric, rotatedHeader, tableRows } from './tables';
 import { RTL, buildVocabulary, joinWrapped, normalizeText } from './text';
 
 export const MIN_GLYPHS = 15;
@@ -93,7 +93,15 @@ function splitRegions(runs: Run[], gutter: Gutter, body: number): Regions {
     run.forEach((l) => kind.set(l, 'table'));
   }
 
-  for (const [from, to] of captionedTables(rows, rightEdge - leftEdge, (l) => l.x0 < center && l.x1 > center && l.runs.some((r) => sideOf(r) === 'span'))) {
+  /** One piece of text per column, at least one of them filling it: ordinary text, not cells. */
+  const columnText = (row: Line) => {
+    const left = row.segments.filter((s) => s.x1 <= center);
+    const right = row.segments.filter((s) => s.x0 >= center);
+    if (left.length > 1 || right.length > 1 || left.length + right.length < row.segments.length || numeric(row)) return false;
+    return left.some((s) => s.x1 - s.x0 >= 0.85 * (lo - leftEdge)) || right.some((s) => s.x1 - s.x0 >= 0.85 * (rightEdge - hi));
+  };
+  const wideCaption = (l: Line) => l.x0 < center && l.x1 > center && l.runs.some((r) => sideOf(r) === 'span');
+  for (const [from, to] of captionedTables(rows, rightEdge - leftEdge, wideCaption, columnText)) {
     const zone = rows.slice(from, to + 1);
     if (zone.filter(bothSides).length >= Math.max(3, 0.3 * zone.length)) zone.forEach((l) => kind.set(l, 'table'));
   }
