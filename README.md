@@ -108,3 +108,7 @@ npm run dev
 | `src/lib/pdfAdapter.ts` | PDF.js page to plain data |
 
 The sample documents are synthetic and say so on the page. Built with React, Vite, Tailwind CSS, PDF.js and pdf-lib.
+
+## License
+
+[MIT](LICENSE). The bundled pdf.js and IBM Plex fonts keep their own licenses.
