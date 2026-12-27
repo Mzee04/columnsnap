@@ -1,0 +1,7 @@
+node_modules
+dist
+.vercel
+*.log
+.DS_Store
+# Copied from pdfjs-dist by scripts/copy-pdfjs-assets.mjs before dev/build
+public/pdfjs
