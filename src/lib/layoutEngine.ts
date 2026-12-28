@@ -268,6 +268,8 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
   const right = percentile(ref.map((l) => l.x1), 0.9);
   const steps = ref.slice(1).map((l, i) => l.baseline - ref[i].baseline).filter((d) => d > 0.8 * body && d < 2.2 * body);
   const pitch = steps.length > 0 ? percentile(steps, 0.4) : 1.25 * body;
+  // The 90th percentile underestimates the column when many lines are short, as in a list.
+  const colRight = Math.max(right, ...lines.map((q) => q.x1));
 
   const items = numberedItems(lines, right - left, ctx.proseSize);
   const listKind = (l: Line): Block['list'] => (BULLET.test(l.text) || DASH_BULLET.test(l.text) ? 'bullet' : items.has(l) ? 'number' : undefined);
@@ -331,7 +333,11 @@ function segment(lines: Line[], ctx: Context, forcedTables: ReadonlySet<Line> = 
     const dash = DASH_BULLET.test(l.text) && (cur.list === 'bullet' || hanging || /[.:;]$/.test(prev.text));
     const listItem = BULLET.test(l.text) || dash || items.has(l) || LETTERED.test(l.text) || (REFERENCE_START.test(l.text) && (hanging || /[.\d)]$/.test(prev.text)));
     const shortEnd = prev.x1 < right - 0.2 * (right - left) && /[.!?:]["\u201D)]?$/.test(prev.text) && !centred;
-    if (firstLineIndent || listItem || shortEnd || gap > 1.3 * pitch * Math.max(1, l.size / body)) start('text');
+    // A list item may omit terminal punctuation. It still ends when the next line is neither a hanging
+    // wrap nor the continuation of a line that already reached the column edge.
+    const itemWrap = Boolean(cur.list) && (l.x0 > cur.lines[0].x0 + 0.5 * l.size || prev.x1 > colRight - 2 * prev.size);
+    const listEnd = Boolean(cur.list) && !itemWrap;
+    if (firstLineIndent || listItem || listEnd || shortEnd || gap > 1.3 * pitch * Math.max(1, l.size / body)) start('text');
     else cur.lines.push(l);
   });
   return drafts;
