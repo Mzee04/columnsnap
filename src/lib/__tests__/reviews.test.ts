@@ -76,6 +76,43 @@ describe('lists', () => {
     items[10] = run('3. We return to that point later in the text', 54, 260, 10, { width: 240 });
     expect(textOf(analyzePage(page(items)))).toContain('in Section 3. We return');
   });
+
+  it('ends an unpunctuated bullet before the paragraph that follows it', () => {
+    const left = [
+      run('Opening paragraph of the left column goes here', 54, 92, 10, { width: 191 }),
+      run('and continues on a second line of text.', 54, 106, 10, { width: 153 }),
+      run('\u2022 First bullet item without punctuation', 54, 134, 10, { width: 153 }),
+      run('\u2022 Second bullet item without punctuation', 54, 148, 10, { width: 164 }),
+      run('A new paragraph starts after the list and', 54, 162, 10, { width: 160 }),
+      run('should not be part of the last bullet item.', 54, 176, 10, { width: 162 }),
+      run('It continues here for one more line.', 54, 190, 10, { width: 141 }),
+      run('- dash bullet one without punctuation', 54, 218, 10, { width: 149 }),
+      run('- dash bullet two without punctuation', 54, 232, 10, { width: 150 }),
+      run('Another paragraph follows the dash list and', 54, 246, 10, { width: 175 }),
+      run('should stay separate from the last dash item.', 54, 260, 10, { width: 177 }),
+    ];
+    const right = Array.from({ length: 30 }, (_, i) => line(`R${i}`, 317, 92 + i * 14, 241));
+    const md = toMarkdown(compose(analyzePage(page([...left, ...right])).blocks));
+    expect(md).toContain('- Second bullet item without punctuation\n\nA new paragraph starts after the list');
+    expect(md).toContain('- dash bullet two without punctuation\n\nAnother paragraph follows the dash list');
+    expect(md).not.toMatch(/punctuation A new paragraph|punctuation Another paragraph/);
+  });
+
+  it.each([
+    ['a hanging wrap', 86],
+    ['a flush wrap', 72],
+  ])('joins a multi-line bullet with %s into one item', (_kind, wrapX) => {
+    const items = [
+      ...prose(0),
+      run('\u2022 A bullet item that is long enough to fill the line and', 72, 140, 10, { width: 458 }),
+      run('continues on a second line of the same item', wrapX, 152, 10, { width: 240 }),
+      run('\u2022 Another item without punctuation', 72, 164),
+      ...prose(20),
+    ];
+    const bullet = analyzePage(page(items)).blocks.find((b) => b.list === 'bullet' && b.text.includes('fill the line'));
+    expect(bullet?.text).toContain('fill the line and continues on a second line');
+    expect(bullet?.lines).toHaveLength(2);
+  });
 });
 
 describe('running heads', () => {
